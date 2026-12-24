@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GeoStruct Pro — Structural Geology Analysis Suite</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" href="./icons/favicon.svg" type="image/svg+xml" />
+  <meta name="theme-color" content="#0f172a" />
+  <style>
+    :root {
+      --bg: #0f172a; --panel: #1e293b; --panel-2: #162032; --text: #e2e8f0;
+      --muted: #94a3b8; --border: #334155; --accent: #38bdf8; --ok: #22c55e;
+      --warn: #eab308; --bad: #ef4444; --block: #f97316;
+    }
+    [data-theme="light"] {
+      --bg: #f8fafc; --panel: #ffffff; --panel-2: #f1f5f9; --text: #0f172a;
+      --muted: #475569; --border: #cbd5e1; --accent: #0284c7; --ok: #15803d;
+      --warn: #a16207; --bad: #b91c1c; --block: #c2410c;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
+    header { position: sticky; top: 0; z-index: 20; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; padding: 14px 20px; background: var(--panel); border-bottom: 1px solid var(--border); }
+    h1 { margin: 0; font-size: 1.15rem; }
+    .sub { color: var(--muted); font-size: 0.85rem; }
+    main { max-width: 1280px; margin: 0 auto; padding: 20px; display: grid; gap: 16px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+    .card h2 { margin: 0 0 10px; font-size: 1rem; }
+    .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 10px; }
+    button, select, input[type="text"] { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px; font-size: 0.9rem; }
+    button { cursor: pointer; font-weight: 600; }
+    button.primary { background: var(--accent); color: #06131f; border-color: transparent; }
+    .dropzone { border: 2px dashed var(--border); border-radius: 8px; padding: 14px; text-align: center; color: var(--muted); margin-bottom: 10px; }
+    .dropzone.drag { border-color: var(--accent); color: var(--text); }
+    textarea { width: 100%; min-height: 120px; background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-family: ui-monospace, monospace; font-size: 0.82rem; }
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+    .kpi { background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+    .kpi .label { font-size: 0.78rem; color: var(--muted); }
+    .kpi .val { font-size: 1.25rem; font-weight: 700; margin-top: 4px; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.75rem; font-weight: 700; border: 1px solid var(--border); }
+    .st-passed { color: var(--ok); } .st-warned { color: var(--warn); } .st-blocked { color: var(--block); } .st-failed { color: var(--bad); } .st-skipped { color: var(--muted); }
+    canvas { width: 100%; max-width: 460px; aspect-ratio: 1 / 1; display: block; margin: 0 auto; background: var(--panel-2); border-radius: 8px; border: 1px solid var(--border); }
+    .legend { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 10px; font-size: 0.8rem; color: var(--muted); }
+    table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
+    th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    .list { margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: 0.88rem; }
+    .banner { padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel-2); margin-bottom: 10px; font-size: 0.88rem; }
+    @media print { header, .no-print { display: none !important; } body { background: #fff; color: #000; } .card { border-color: #999; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>GeoStruct Pro <span class="badge" id="engine-version">v2.5.1-rc</span></h1>
+      <div class="sub">Offline Structural Geology Analysis Suite (GitHub Pages Review Build)</div>
+    </div>
+    <div class="controls no-print">
+      <button type="button" id="btn-theme">Toggle Theme</button>
+      <button type="button" id="btn-export-json">Export JSON</button>
+      <button type="button" id="btn-print">Print / PDF</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="card no-print">
+      <h2>Dataset &amp; Analysis Controls</h2>
+      <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="Drop CSV file or press Enter to browse">
+        Drag &amp; drop a CSV here, or use Browse / Sample below.
+      </div>
+      <div class="controls">
+        <input type="file" id="file-input" accept=".csv,text/csv" />
+        <button type="button" id="btn-sample">Load Sample Dataset</button>
+        <label>Convention:
+          <select id="sel-convention">
+            <option value="rhr" selected>RHR (Strike/Dip)</option>
+            <option value="dipdir">Dip Direction / Dip</option>
+          </select>
+        </label>
+        <label>Domain:
+          <select id="sel-domain"><option value="ALL">ALL</option></select>
+        </label>
+        <label>Approved Mismatch Lines:
+          <input type="text" id="inp-approved-lines" placeholder="e.g. 7, 12" size="12" />
+        </label>
+        <button type="button" class="primary" id="btn-run">Run Analysis</button>
+      </div>
+      <textarea id="csv-input" aria-label="CSV data input"></textarea>
+    </section>
+
+    <section class="card">
+      <h2>Pipeline &amp; Quality Summary</h2>
+      <div id="status-banners"></div>
+      <div class="kpis" id="kpi-grid"></div>
+    </section>
+
+    <section class="grid-2">
+      <div class="card">
+        <h2>Lower-Hemisphere Schmidt Stereonet</h2>
+        <canvas id="stereo-canvas" width="520" height="520"></canvas>
+        <div class="legend" id="stereo-legend"></div>
+      </div>
+      <div class="card">
+        <h2>Spatial Station Map (WGS84 Valid Only)</h2>
+        <canvas id="map-canvas" width="520" height="520"></canvas>
+        <div class="legend" id="map-legend"></div>
+      </div>
+    </section>
+
+    <section class="grid-2">
+      <div class="card">
+        <h2>Phase Evidence &amp; Approval Status</h2>
+        <table>
+          <thead>
+            <tr><th>Phase</th><th>Tier</th><th>Fabric</th><th>Beta Axis</th><th>Bootstrap P95</th><th>Agreement</th></tr>
+          </thead>
+          <tbody id="phase-tbody"></tbody>
+        </table>
+      </div>
+      <div class="card">
+        <h2>Limitations, Recommendations &amp; Conflicts</h2>
+        <ul class="list" id="notes-list"></ul>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>23-Stage Pipeline Audit Log</h2>
+      <table>
+        <thead><tr><th>#</th><th>Stage</th><th>Status</th><th>Summary</th></tr></thead>
+        <tbody id="stage-tbody"></tbody>
+      </table>
+    </section>
+  </main>
+
+  <script src="./structural-analysis.js"></script>
+  <script>
+    (function () {
+      'use strict';
+      const engine = window.GeoStructAnalysis;
+      let lastSnapshot = null;
+
+      const SAMPLE = [
+        'Station,Latitude,Longitude,Structure,Strike,Dip,Generation,Domain,Lithology,Younging',
+        'ST01,30.893,77.531,S0,0,20,F1,D1,Quartzite,Normal',
+        'ST02,30.898,77.536,S0,0,45,F1,D1,Quartzite,Normal',
+        'ST03,30.902,77.541,S0,0,70,F1,D1,Quartzite,Normal',
+        'ST04,30.906,77.545,S0,180,25,F1,D1,Quartzite,Overturned',
+        'ST05,30.910,77.549,S0,180,55,F1,D1,Quartzite,Overturned',
+        'ST06,30.912,77.552,FA1,90,0,F1,D1,Quartzite,',
+        'ST07,999.0,77.560,S1,120,52,F2,D2,Schist,',
+        'ST08,30.920,77.565,S3,15,70,S3,D2,Gneiss,'
+      ].join('\n');
+
+      const el = (id) => document.getElementById(id);
+      const clearAndAppend = (parent, nodes) => {
+        parent.replaceChildren(...nodes);
+      };
+      const textCell = (txt, cls) => {
+        const td = document.createElement('td');
+        td.textContent = txt == null ? '' : String(txt);
+        if (cls) td.className = cls;
+        return td;
+      };
+
+      function parseApprovedLines(raw) {
+        return String(raw || '')
+          .split(',')
+          .map((s) => Number(s.trim()))
+          .filter((n) => Number.isInteger(n) && n > 0);
+      }
+
+      function syncDomainDropdown(domains, desired) {
+        const sel = el('sel-domain');
+        const list = Array.from(new Set(['ALL', ...(domains || [])]));
+        const opts = list.map((d) => {
+          const o = document.createElement('option');
+          o.value = d;
+          o.textContent = d;
+          return o;
+        });
+        sel.replaceChildren(...opts);
+        sel.value = list.includes(desired) ? desired : 'ALL';
+      }
+
+      function renderBanners(snap) {
+        const box = el('status-banners');
+        const items = [];
+        if (snap.halted) {
+          items.push({ text: 'HALTED: ' + (snap.haltReason || 'Validation failed.'), cls: 'st-failed' });
+        }
+        if (snap.domainSelectionError) {
+          items.push({ text: snap.domainSelectionError.message, cls: 'st-blocked' });
+        }
+        if (snap.approvalGate && snap.approvalGate.blocked) {
+          items.push({
+            text: 'Approval pending for mismatch lines: ' + snap.approvalGate.unapprovedLines.join(', '),
+            cls: 'st-blocked'
+          });
+        }
+        if (snap.excludedSpatialCount > 0) {
+          items.push({
+            text: snap.excludedSpatialCount + ' record(s) excluded from spatial map due to invalid/missing WGS84 coordinates.',
+            cls: 'st-warned'
+          });
+        }
+        if (snap.stationConflicts && snap.stationConflicts.length > 0) {
+          items.push({
+            text: snap.stationConflicts.length + ' duplicate-station conflict(s) flagged for review.',
+            cls: 'st-warned'
+          });
+        }
+        clearAndAppend(
+          box,
+          items.map((it) => {
+            const div = document.createElement('div');
+            div.className = 'banner ' + it.cls;
+            div.textContent = it.text;
+            return div;
+          })
+        );
+      }
+
+      function renderKpis(snap) {
+        const c = snap.pipelineCounts || {};
+        const q = snap.qualityAssessment || {};
+        const defs = [
+          ['Passed / Warned', (c.passed || 0) + ' / ' + (c.warned || 0)],
+          ['Blocked / Failed', (c.blocked || 0) + ' / ' + (c.failed || 0)],
+          ['Records (Map-Valid)', (snap.recordCount || 0) + ' (' + (snap.spatialValidCount || 0) + ')'],
+          ['Quality Score (Cap 95)', q.score != null ? q.score + '%' : 'N/A']
+        ];
+        clearAndAppend(
+          el('kpi-grid'),
+          defs.map(([label, val]) => {
+            const card = document.createElement('div');
+            card.className = 'kpi';
+            const l = document.createElement('div'); l.className = 'label'; l.textContent = label;
+            const v = document.createElement('div'); v.className = 'val'; v.textContent = val;
+            card.append(l, v);
+            return card;
+          })
+        );
+      }
+
+      function renderStereonet(snap) {
+        const canvas = el('stereo-canvas');
+        const ctx = canvas.getContext('2d');
+        const w = canvas.width, h = canvas.height, cx = w / 2, cy = h / 2, rad = w * 0.43;
+        ctx.clearRect(0, 0, w, h);
+
+        ctx.strokeStyle = '#64748b';
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2); ctx.stroke();
+
+        ctx.strokeStyle = '#334155';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(cx - rad, cy); ctx.lineTo(cx + rad, cy);
+        ctx.moveTo(cx, cy - rad); ctx.lineTo(cx, cy + rad);
+        ctx.stroke();
+
+        const palette = {
+          S0: '#3b82f6', S1: '#22c55e', S2: '#f97316', S3: '#a855f7',
+          L1: '#ef4444', L2: '#92400e', L3: '#ec4899',
+          FA1: '#e2e8f0', FA2: '#15803d', FA3: '#ea580c'
+        };
+
+        for (const r of snap.records || []) {
+          if (!r.projection) continue;
+          const x = cx + r.projection.x * rad;
+          const y = cy + r.projection.y * rad;
+          ctx.fillStyle = palette[r.structure] || '#38bdf8';
+          ctx.beginPath(); ctx.arc(x, y, 5, 0, Math.PI * 2); ctx.fill();
+        }
+
+        const legendItems = Object.keys(palette).map((k) => {
+          const span = document.createElement('span');
+          span.textContent = k;
+          span.style.color = palette[k];
+          return span;
+        });
+        clearAndAppend(el('stereo-legend'), legendItems);
+      }
+
+      function renderMap(snap) {
+        const canvas = el('map-canvas');
+        const ctx = canvas.getContext('2d');
+        const w = canvas.width, h = canvas.height, pad = 44;
+        ctx.clearRect(0, 0, w, h);
+
+        const valid = (snap.records || []).filter((r) => r.spatialValid);
+        if (valid.length === 0) {
+          ctx.fillStyle = '#94a3b8';
+          ctx.font = '14px system-ui';
+          ctx.fillText('No WGS84-valid stations in active selection.', pad, h / 2);
+          el('map-legend').textContent = 'Excluded records do not enter spatial plots.';
+          return;
+        }
+
+        const lats = valid.map((r) => r.latitude), lons = valid.map((r) => r.longitude);
+        const minLat = Math.min(...lats), maxLat = Math.max(...lats);
+        const minLon = Math.min(...lons), maxLon = Math.max(...lons);
+        const spanLat = Math.max(1e-4, maxLat - minLat);
+        const spanLon = Math.max(1e-4, maxLon - minLon);
+
+        ctx.strokeStyle = '#334155';
+        ctx.strokeRect(pad, pad, w - pad * 2, h - pad * 2);
+
+        const colors = ['#38bdf8', '#22c55e', '#f59e0b', '#a855f7'];
+        const domains = Array.from(new Set(valid.map((r) => r.domain)));
+        for (const r of valid) {
+          const x = pad + ((r.longitude - minLon) / spanLon) * (w - pad * 2);
+          const y = h - pad - ((r.latitude - minLat) / spanLat) * (h - pad * 2);
+          ctx.fillStyle = colors[domains.indexOf(r.domain) % colors.length];
+          ctx.beginPath(); ctx.arc(x, y, 6, 0, Math.PI * 2); ctx.fill();
+        }
+        el('map-legend').textContent = 'Domains: ' + domains.join(', ') + ' | Scale: relative WGS84 bbox';
+      }
+
+      function renderTables(snap) {
+        const phases = snap.phases || {};
+        clearAndAppend(
+          el('phase-tbody'),
+          Object.keys(phases).map((k) => {
+            const p = phases[k];
+            const tr = document.createElement('tr');
+            tr.append(
+              textCell(k),
+              textCell(p.reportingTier),
+              textCell(p.fabric ? p.fabric.category : 'N/A'),
+              textCell(p.betaAxis && p.betaAxis.formatted ? p.betaAxis.formatted : (p.betaAxis ? p.betaAxis.status : 'N/A')),
+              textCell(p.bootstrap && p.bootstrap.angularDeviationP95Deg != null ? p.bootstrap.angularDeviationP95Deg + '°' : '—'),
+              textCell(p.comparison ? p.comparison.foldAxisRating : '—')
+            );
+            return tr;
+          })
+        );
+
+        const notes = [
+          ...(snap.limitations || []).map((t) => 'Limitation: ' + t),
+          ...(snap.recommendations || []).map((t) => 'Recommendation: ' + t),
+          ...((snap.stationConflicts || []).map((c) => 'Conflict @ ' + c.station + ': ' + c.reasons.join('; ')))
+        ];
+        clearAndAppend(
+          el('notes-list'),
+          notes.map((t) => {
+            const li = document.createElement('li');
+            li.textContent = t;
+            return li;
+          })
+        );
+
+        clearAndAppend(
+          el('stage-tbody'),
+          (snap.stageLog || []).map((s) => {
+            const tr = document.createElement('tr');
+            tr.append(textCell(s.stage), textCell(s.name), textCell(s.status, 'st-' + s.status), textCell(s.summary));
+            return tr;
+          })
+        );
+      }
+
+      function runCurrent(reconcileDomains) {
+        const csv = el('csv-input').value;
+        const requestedDomain = el('sel-domain').value;
+        const snap = engine.runAnalysis(csv, {
+          convention: el('sel-convention').value,
+          domainFilter: reconcileDomains ? 'ALL' : requestedDomain,
+          approvedMismatchLines: parseApprovedLines(el('inp-approved-lines').value),
+          requireMismatchApproval: true,
+          freezeSnapshot: true
+        });
+        lastSnapshot = snap;
+        el('engine-version').textContent = 'v' + snap.engineVersion;
+        if (reconcileDomains || !snap.domainSelectionError) {
+          syncDomainDropdown(snap.availableDomains, requestedDomain);
+        }
+        renderBanners(snap);
+        renderKpis(snap);
+        renderStereonet(snap);
+        renderMap(snap);
+        renderTables(snap);
+      }
+
+      el('btn-sample').addEventListener('click', () => {
+        el('csv-input').value = SAMPLE;
+        runCurrent(true);
+      });
+      el('btn-run').addEventListener('click', () => runCurrent(false));
+      el('btn-theme').addEventListener('click', () => {
+        const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+        document.documentElement.setAttribute('data-theme', next);
+        if (lastSnapshot) { renderStereonet(lastSnapshot); renderMap(lastSnapshot); }
+      });
+      el('btn-print').addEventListener('click', () => window.print());
+      el('btn-export-json').addEventListener('click', () => {
+        if (!lastSnapshot) return;
+        const blob = new Blob([JSON.stringify(lastSnapshot, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = 'geostruct-report.json'; a.click();
+        URL.revokeObjectURL(url);
+      });
+
+      const dz = el('dropzone');
+      const fi = el('file-input');
+      dz.addEventListener('click', () => fi.click());
+      dz.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') fi.click(); });
+      dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('drag'); });
+      dz.addEventListener('dragleave', () => dz.classList.remove('drag'));
+      dz.addEventListener('drop', (e) => {
+        e.preventDefault();
+        dz.classList.remove('drag');
+        const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (!file) return;
+        file.text().then((txt) => { el('csv-input').value = txt; runCurrent(true); });
+      });
+      fi.addEventListener('change', () => {
+        const file = fi.files && fi.files[0];
+        if (!file) return;
+        file.text().then((txt) => { el('csv-input').value = txt; runCurrent(true); });
+      });
+
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+          navigator.serviceWorker.register('./sw.js').catch(() => {});
+        });
+      }
+
+      el('csv-input').value = SAMPLE;
+      runCurrent(true);
+    })();
+  </script>
+</body>
+</html>
