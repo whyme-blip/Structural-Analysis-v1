@@ -1,4 +1,4 @@
-/* structural-analysis.js — Standalone UMD Structural Geology Engine (v2.5.2-rc1) */
+/* structural-analysis.js — Standalone UMD Structural Geology Engine (v1.0.0) */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
     module.exports = factory();
@@ -8,7 +8,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const ENGINE_VERSION = '2.5.2-rc2';
+  const ENGINE_VERSION = '1.0.0';
   const MAX_QUALITY_SCORE = 95;
 
   const PIPELINE_STAGES = [
@@ -1093,7 +1093,7 @@ const requestedMode = options.bootstrapMode === 'station' ? 'station_cluster' : 
       const lineations = phaseRows.filter((r) => r.kind === 'lineation');
 
       const tensor = planes.length >= 3
-        ? computeOrientationTensor(planes.map((p) => p.vector), { degeneracyThreshold: opts.degeneracyThreshold, fabricThresholds: opts.fabricThresholds })
+        ? computeOrientationTensor(planes.map((p) => p.vector), {  fabricThresholds: opts.fabricThresholds })
         : null;
       const fabric = classifyFabric(tensor, opts.fabricThresholds);
       if (tensor && tensor.n >= 3) anyTensor = true;
@@ -1110,7 +1110,6 @@ const requestedMode = options.bootstrapMode === 'station' ? 'station_cluster' : 
             targetEigenvector: 'v3',
             seed: seed + phaseKey.charCodeAt(1),
             bootstrapMode: opts.bootstrapMode,
-            clusterThreshold: opts.clusterThreshold,
             degeneracyThreshold: opts.degeneracyThreshold,
             fabricThresholds: opts.fabricThresholds,
             minBootstrapValidRatio: opts.minBootstrapValidRatio,
