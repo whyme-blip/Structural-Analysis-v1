@@ -497,12 +497,16 @@
       for (let j = 0; j < 3; j++) T[i][j] /= n;
     }
 
-    const eig = jacobiEigen3x3(T);
+   const eig = jacobiEigen3x3(T);
     const [s1, s2, s3] = eig.values;
-    const safeS3 = Math.max(1e-6, s3);
-    const safeS2 = Math.max(1e-6, s2);
-    const k = s2 > 1e-6 && safeS3 > 1e-6 ? Number((Math.log(s1 / safeS2) / Math.log(safeS2 / safeS3)).toFixed(3)) : null;
-    const c = safeS3 > 1e-6 ? Number(Math.log(s1 / safeS3).toFixed(3)) : null;
+    const epsEig = 1e-9;
+    const e1 = Math.max(epsEig, s1);
+    const e2 = Math.max(epsEig, s2);
+    const e3 = Math.max(epsEig, s3);
+    const ln12 = Math.log(e1 / e2);
+    const ln23 = Math.log(e2 / e3);
+    const k = Math.abs(ln23) > 1e-9 ? Number((ln12 / ln23).toFixed(3)) : null;
+    const c = Number(Math.log(e1 / e3).toFixed(3));
 
     const gap12 = Number((s1 - s2).toFixed(4));
     const gap23 = Number((s2 - s3).toFixed(4));
