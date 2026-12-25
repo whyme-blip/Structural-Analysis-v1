@@ -1391,7 +1391,8 @@ const requestedMode = options.bootstrapMode === 'station' ? 'station_cluster' : 
           findings.push(`${key}: ${summary.fabricCategory} (${summary.fabricSubtype}, N_planes=${p.counts.planes}); β-axis not calculated (${p.betaAxis ? p.betaAxis.reason : 'insufficient girdle'}).`);
         }
       }
-       
+    }
+
     if (snapshot.s3Summary && snapshot.s3Summary.count > 0) {
       const s3 = snapshot.s3Summary;
       const s3Fisher = s3.fisher;
