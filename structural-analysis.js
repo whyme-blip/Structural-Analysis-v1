@@ -491,27 +491,40 @@
   }
 
   function classifyFabric(tensorRes) {
-    if (!tensorRes || tensorRes.n < 3 || !tensorRes.eigenvalues) {
-      return { category: 'Random Distribution', subtype: 'Insufficient Sample', suitableForTensor: false, suitableForFoldAnalysis: false, suitableForBetaAxis: false, reason: 'Fewer than 3 valid non-zero measurements.' };
+    if (!tensorRes || tensorRes.n < 3 || !tensorRes.eigenvalues || !tensorRes.woodcock) {
+      return {
+        category: 'Random Distribution',
+        subtype: 'Insufficient Sample',
+        suitableForTensor: false,
+        suitableForFoldAnalysis: false,
+        suitableForBetaAxis: false,
+        reason: 'Fewer than 3 valid non-zero measurements or missing tensor diagnostics.'
+      };
     }
- const { s1, s2, s3 } = tensorRes.eigenvalues;
-    const { gap23, degenerateV3, isDegenerate, threshold } = tensorRes.degeneracy;
-    const k = tensorRes.woodcock.k, c = tensorRes.woodcock.c;
-    const gapThreshold = Number.isFinite(threshold) ? threshold : 0.05;
 
-    const isIsotropicOrWeak = c < 0.8 || (s1 - s3) < gapThreshold;
-    const isPlanarGirdle = !isIsotropicOrWeak && k === null && gap23 >= gapThreshold;
+    const { s1, s2, s3 } = tensorRes.eigenvalues;
+    const deg = tensorRes.degeneracy || {};
+    const gap23 = Number.isFinite(Number(deg.gap23)) ? Number(deg.gap23) : (s2 - s3);
+    const degenerateV3 = Boolean(deg.degenerateV3);
+    const isDegenerate = Boolean(deg.isDegenerate);
+    const gapThreshold = Number.isFinite(Number(deg.threshold)) ? Number(deg.threshold) : 0.05;
+
+    const k = tensorRes.woodcock.k;
+    const c = tensorRes.woodcock.c;
+
+    const hasStrength = Number.isFinite(c) && c >= 0.8 && (s1 - s3) >= gapThreshold;
+    const isPlanarGirdle = hasStrength && (k === null || !Number.isFinite(k)) && gap23 >= gapThreshold;
 
     let category = 'Random Distribution';
     let subtype = 'Weak / Isotropic';
 
-    if (isIsotropicOrWeak) {
+    if (!hasStrength) {
       category = 'Random Distribution';
-      subtype = 'Weak / Isotropic';
+      subtype = (!Number.isFinite(c) || c < 0.8) ? 'Weak Concentration' : 'Low Anisotropy';
     } else if (isPlanarGirdle) {
       category = 'Girdle';
       subtype = 'Symmetric / Planar Girdle';
-    } else if (k === null) {
+    } else if (k === null || !Number.isFinite(k)) {
       category = 'Random Distribution';
       subtype = 'Degenerate / Ambiguous';
     } else if (k >= 1.0) {
@@ -541,7 +554,7 @@
             : 'Eligible for beta-axis (v3).',
       summary: `${subtype} (s1=${s1.toFixed(3)}, s2=${s2.toFixed(3)}, s3=${s3.toFixed(3)})`
     };
-  }
+  }}
 
   function computeFisherStats(vectors, axial = false) {
     const { valid: clean, dropped, invalidVectorCount } = sanitizeVectorBatch(vectors);
@@ -819,6 +832,7 @@
     const finalize = (payload) => {
       const pipelineCounts = stageLog.reduce((acc, s) => { acc[s.status] = (acc[s.status] || 0) + 1; return acc; }, { passed: 0, warned: 0, skipped: 0, blocked: 0, failed: 0 });
       const snap = { engineVersion: ENGINE_VERSION, generatedAt: new Date().toISOString(), projection: 'schmidt_equal_area', options: opts, pipelineCounts, stageLog, ...payload };
+      snap.findingsReport = buildFindingsReport(snap);
       return opts.freezeSnapshot ? deepFreezeSafe(snap) : snap;
     };
 
@@ -1049,11 +1063,200 @@
       regionalEvolution
     });
   }
+regionalEvolution
+    });
+  }
+
+  function buildFindingsReport(snapshot) {
+    if (!snapshot || snapshot.halted) {
+      return {
+        title: 'Structural Analysis Findings Report (Halted)',
+        status: 'halted',
+        summary: snapshot && snapshot.haltReason ? snapshot.haltReason : 'Analysis did not complete.',
+        generationSummaries: [],
+        interferenceAssessment: { status: 'unavailable', pattern: 'Not Evaluated', basis: 'Pipeline halted before phase partitioning.' },
+        findings: [],
+        limitations: [snapshot && snapshot.haltReason ? snapshot.haltReason : 'Input failed validation.'],
+        recommendations: ['Fix CSV/schema or validation errors and re-run analysis.'],
+        markdown: '# Structural Analysis Findings Report\n\nStatus: Halted.'
+      };
+    }
+
+    if (snapshot.domainStatus === 'blocked') {
+      return {
+        title: 'Structural Analysis Findings Report (Domain Blocked)',
+        status: 'blocked',
+        summary: snapshot.domainSelectionError ? snapshot.domainSelectionError.message : 'Domain blocked.',
+        generationSummaries: [],
+        interferenceAssessment: { status: 'blocked', pattern: 'Not Evaluated', basis: 'Domain filter returned zero records; no silent widening to ALL.' },
+        findings: [],
+        limitations: ['Requested domain is absent from the dataset; no fold parameters were calculated.'],
+        recommendations: [`Select an available domain (${(snapshot.availableDomains || []).join(', ') || 'none'}) or ALL.`],
+        markdown: '# Structural Analysis Findings Report\n\nStatus: Domain Blocked.'
+      };
+    }
+
+    const phases = snapshot.phases || {};
+    const generationSummaries = [];
+    const findings = [];
+    const limitations = [...(snapshot.limitations || [])];
+    const recommendations = [...(snapshot.recommendations || [])];
+
+    for (const key of ['F1', 'F2', 'F3']) {
+      const p = phases[key];
+      if (!p) continue;
+      const tensor = p.tensor;
+      const eig = tensor && tensor.eigenvalues ? tensor.eigenvalues : null;
+      const planeFisher = p.fisher && p.fisher.planes ? p.fisher.planes : null;
+      const axisFisher = p.fisher && p.fisher.foldAxes ? p.fisher.foldAxes : null;
+      const lineFisher = p.fisher && p.fisher.lineations ? p.fisher.lineations : null;
+      const boot = p.bootstrap || null;
+      const comp = p.comparison || {};
+      const isApproved = p.reportingTier === 'approved';
+
+      const summary = {
+        generation: key,
+        reportingTier: p.reportingTier,
+        polyphaseContext: p.polyphaseContext || '',
+        counts: p.counts,
+        fabricCategory: p.fabric ? p.fabric.category : 'N/A',
+        fabricSubtype: p.fabric ? p.fabric.subtype : 'N/A',
+        woodcock: tensor && tensor.woodcock ? tensor.woodcock : null,
+        eigenvalues: eig ? { s1: Number(eig.s1.toFixed(3)), s2: Number(eig.s2.toFixed(3)), s3: Number(eig.s3.toFixed(3)) } : null,
+        degeneracy: tensor ? tensor.degeneracy : null,
+        poleMaximaOrMean: planeFisher ? planeFisher.meanOrientation : null,
+        planeRBar: planeFisher ? planeFisher.rBar : null,
+        betaAxis: p.betaAxis && p.betaAxis.status === 'Calculated' ? p.betaAxis.formatted : 'Not Calculated',
+        betaVector: p.betaAxis && p.betaAxis.vector ? p.betaAxis.vector : null,
+        bootstrap: boot ? {
+          reliable: boot.reliable,
+          modeUsed: boot.modeUsed,
+          evaluatedReplicates: boot.evaluatedReplicates,
+          excludedReplicates: boot.excludedReplicates,
+          angularDeviationP95Deg: boot.angularDeviationP95Deg,
+          rmsDeg: boot.rmsDeg,
+          instabilityReason: boot.instabilityReason
+        } : null,
+        measuredFoldAxis: comp.measuredFoldAxis || (axisFisher ? axisFisher.meanOrientation : null),
+        foldAxisDiffDeg: comp.foldAxisDiffDeg,
+        foldAxisRating: comp.foldAxisRating || 'No Evidence',
+        measuredLineation: comp.measuredLineation || (lineFisher ? lineFisher.meanOrientation : null),
+        lineationDiffDeg: comp.lineationDiffDeg,
+        lineationRating: comp.lineationRating || 'No Evidence',
+        interpretationStatus: p.interpretationStatus,
+        interpretation: p.interpretation
+      };
+      generationSummaries.push(summary);
+
+      if (p.counts.total > 0) {
+        if (!isApproved) {
+          findings.push(`${key} [PROVISIONAL — APPROVAL PENDING]: ${p.counts.total} record(s) include unapproved mismatch line(s) ${p.approval.unapprovedLines.join(', ')}; excluded from formal conclusions.`);
+        } else if (p.betaAxis && p.betaAxis.status === 'Calculated') {
+          const bootText = boot && boot.reliable && boot.angularDeviationP95Deg != null
+            ? `bootstrap P95 ${boot.angularDeviationP95Deg}° (${boot.modeUsed}, ${boot.evaluatedReplicates}/${boot.requestedIterations} valid)`
+            : 'bootstrap dispersion withheld/unreliable';
+          const hingeText = comp.foldAxisDiffDeg != null
+            ? `vs. measured FA ${comp.measuredFoldAxis} (Δ ${comp.foldAxisDiffDeg}°, ${comp.foldAxisRating})`
+            : 'no measured FA comparison';
+          findings.push(`${key}: ${summary.fabricSubtype} (${summary.fabricCategory}, Woodcock K=${summary.woodcock?.k ?? 'n/a'}, C=${summary.woodcock?.c ?? 'n/a'}); β-axis ${summary.betaAxis}, ${bootText}, ${hingeText}.`);
+        } else {
+          findings.push(`${key}: ${summary.fabricCategory} (${summary.fabricSubtype}, N_planes=${p.counts.planes}); β-axis not calculated (${p.betaAxis ? p.betaAxis.reason : 'insufficient girdle'}).`);
+        }
+      }
+    }
+
+    if (snapshot.s3Summary && snapshot.s3Summary.count > 0) {
+      const s3Fisher = snapshot.s3Summary.fisher;
+      generationSummaries.push({
+        generation: 'S3',
+        reportingTier: snapshot.approvalGate && snapshot.approvalGate.blocked ? 'provisional_pending_approval' : 'approved',
+        polyphaseContext: snapshot.s3Summary.note,
+        counts: { total: snapshot.s3Summary.count, planes: snapshot.s3Summary.count, foldAxes: 0, lineations: 0 },
+        fabricCategory: 'Later Planar Fabric (Isolated)',
+        fabricSubtype: 'Post-F3 / Cleavage-Crenulation Plane',
+        woodcock: null, eigenvalues: null, degeneracy: null,
+        poleMaximaOrMean: s3Fisher ? s3Fisher.meanOrientation : null,
+        planeRBar: s3Fisher ? s3Fisher.rBar : null,
+        betaAxis: 'Not Applicable (S3)', betaVector: null, bootstrap: null,
+        measuredFoldAxis: null, foldAxisDiffDeg: null, foldAxisRating: 'No Evidence',
+        measuredLineation: null, lineationDiffDeg: null, lineationRating: 'No Evidence',
+        interpretationStatus: 'isolated_fabric',
+        interpretation: snapshot.s3Summary.note
+      });
+      findings.push(`S3: ${snapshot.s3Summary.count} planar record(s) isolated from F1–F3; mean pole ${s3Fisher ? s3Fisher.meanOrientation : 'n/a'}.`);
+    }
+
+    const approvedBetas = generationSummaries.filter((g) => g.reportingTier === 'approved' && Array.isArray(g.betaVector));
+    let interferenceAssessment;
+    if (approvedBetas.length >= 2) {
+      const pairs = [];
+      for (let i = 0; i < approvedBetas.length; i++) {
+        for (let j = i + 1; j < approvedBetas.length; j++) {
+          const ang = angleBetweenDeg(approvedBetas[i].betaVector, approvedBetas[j].betaVector, true);
+          if (ang !== null) pairs.push({ pair: `${approvedBetas[i].generation}-${approvedBetas[j].generation}`, angleDeg: Number(ang.toFixed(1)) });
+        }
+      }
+      const maxAng = Math.max(...pairs.map((x) => x.angleDeg));
+      const minAng = Math.min(...pairs.map((x) => x.angleDeg));
+      let pattern = 'Oblique / Convergent Superposition (Heuristic)';
+      if (maxAng <= 20) pattern = 'Coaxial / Near-Coaxial Refolding (Heuristic)';
+      else if (minAng >= 70) pattern = 'Near-Orthogonal Superposition (Dome-Basin / Crescentic Candidate — Verify Outcrop Closure)';
+      interferenceAssessment = {
+        status: 'inferred_heuristic',
+        pattern,
+        pairs,
+        basis: 'Computed strictly from inter-angle between approved phase β-axes (v3); outcrop closure and facing criteria are still required to confirm Ramsay classes.'
+      };
+      findings.push(`Interference (${pattern}): ${pairs.map((x) => `${x.pair} = ${x.angleDeg}°`).join(', ')}.`);
+    } else {
+      interferenceAssessment = {
+        status: 'single_or_unapproved_phase',
+        pattern: 'Insufficient Approved Multi-Phase Axes',
+        pairs: [],
+        basis: 'At least two approved phases with calculated β-axes are required to test axis-angle interference.'
+      };
+    }
+
+    const uniqueLimitations = Array.from(new Set(limitations));
+    const uniqueRecommendations = Array.from(new Set(recommendations));
+    const mdLines = [
+      `# Structural Analysis Findings Report (v${snapshot.engineVersion})`,
+      `- Active Domain: **${snapshot.activeDomain || 'Blocked'}** | Quality Score (Non-Probabilistic, Cap 95): **${snapshot.qualityAssessment?.score ?? 'N/A'}%**`,
+      `- Interference Assessment: **${interferenceAssessment.pattern}** (${interferenceAssessment.basis})`,
+      '',
+      '## Key Findings',
+      ...(findings.length ? findings.map((f) => `- ${f}`) : ['- No active generation findings.']),
+      '',
+      '## Generation Summary',
+      '| Gen | Tier | Fabric | Beta Axis | Pole Mean | FA Diff | Bootstrap P95 |',
+      '| --- | --- | --- | --- | --- | --- | --- |',
+      ...generationSummaries.map((g) => `| ${g.generation} | ${g.reportingTier} | ${g.fabricSubtype} | ${g.betaAxis} | ${g.poleMaximaOrMean || '—'} | ${g.foldAxisDiffDeg != null ? `${g.foldAxisDiffDeg}° (${g.foldAxisRating})` : '—'} | ${g.bootstrap && g.bootstrap.angularDeviationP95Deg != null ? `${g.bootstrap.angularDeviationP95Deg}°` : '—'} |`),
+      '',
+      '## Limitations',
+      ...(uniqueLimitations.length ? uniqueLimitations.map((l) => `- ${l}`) : ['- None flagged.']),
+      '',
+      '## Recommendations',
+      ...(uniqueRecommendations.length ? uniqueRecommendations.map((r) => `- ${r}`) : ['- None.'])
+    ];
+
+    return {
+      title: `Structural Analysis Findings Report — Domain ${snapshot.activeDomain || 'Blocked'}`,
+      status: snapshot.approvalGate && snapshot.approvalGate.blocked ? 'provisional' : 'complete',
+      summary: snapshot.regionalEvolution || '',
+      generationSummaries,
+      interferenceAssessment,
+      findings,
+      limitations: uniqueLimitations,
+      recommendations: uniqueRecommendations,
+      markdown: mdLines.join('\n')
+    };
+  }
 
   return {
     ENGINE_VERSION, PIPELINE_STAGES, PHASE_MAP, STRUCTURE_META, ALLOWED_GENERATIONS,
     parseCsvRFC4180, normalizeObjectRows, validateAndNormalizeRecords, schmidtProject,
     planePoleVector, trendPlungeToVector, vectorToTrendPlunge, angleBetweenDeg,
-    jacobiEigen3x3, computeOrientationTensor, classifyFabric, computeFisherStats, runBootstrap, runAnalysis, deepFreezeSafe
+    jacobiEigen3x3, computeOrientationTensor, classifyFabric, computeFisherStats, runBootstrap,
+    buildFindingsReport, runAnalysis, deepFreezeSafe
   };
 });
