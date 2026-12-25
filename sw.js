@@ -1,5 +1,5 @@
 /* sw.js — Offline-first service worker for GeoStruct Pro GitHub Pages */
-const CACHE_NAME = 'geostruct-pro-v2.5.1-rc1';
+const CACHE_NAME = 'geostruct-pro-v1.0.0';
 const CORE_ASSETS = [
   './',
   './index.html',
