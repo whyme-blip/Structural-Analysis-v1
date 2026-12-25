@@ -512,7 +512,8 @@
     const gap23 = Number((s2 - s3).toFixed(4));
     const degenerateV12 = gap12 < gapThreshold;
     const degenerateV3 = gap23 < gapThreshold;
-    const isDegenerate = degenerateV12 || degenerateV3 || !eig.diagnostics.converged;
+    const betaAxisWellDefined = !degenerateV3 && Boolean(eig.diagnostics?.converged);
+    const isDegenerate = degenerateV12 || degenerateV3 || !eig.diagnostics?.converged;
     const stability = Number(Math.max(0, Math.min(1, (s1 - s3) / Math.max(1e-6, s1))).toFixed(3));
 
     return {
@@ -521,12 +522,19 @@
       eigenvalues: { s1, s2, s3 },
       eigenvectors: { v1: eig.vectors[0], v2: eig.vectors[1], v3: eig.vectors[2] },
       woodcock: { k, c },
-      degeneracy: { gap12, gap23, degenerateV12, degenerateV3, isDegenerate, threshold: gapThreshold },
+      degeneracy: {
+        gap12,
+        gap23,
+        degenerateV12,
+        degenerateV3,
+        betaAxisWellDefined,
+        isDegenerate,
+        threshold: gapThreshold
+      },
       diagnostics: eig.diagnostics,
       stability
     };
   }
-
   function classifyFabric(tensorRes, thresholds = DEFAULT_FABRIC_THRESHOLDS) {
     if (!tensorRes || tensorRes.n < 3 || !tensorRes.eigenvalues || !tensorRes.woodcock) {
       return {
