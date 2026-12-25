@@ -8,7 +8,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const ENGINE_VERSION = '2.5.2-rc1';
+  const ENGINE_VERSION = '2.5.2-rc2';
   const MAX_QUALITY_SCORE = 95;
 
   const PIPELINE_STAGES = [
@@ -664,21 +664,40 @@
   function runBootstrap(records, options = {}) {
     const iterations = Math.max(20, Math.min(2000, Number(options.iterations) || 200));
     const targetEigenvector = options.targetEigenvector || 'v3';
-    const mode = options.bootstrapMode === 'station' ? 'station_cluster' : 'record';
+const requestedMode = options.bootstrapMode === 'station' ? 'station_cluster' : 'record';
     const minValidRatio = Number.isFinite(options.minBootstrapValidRatio) ? options.minBootstrapValidRatio : 0.6;
     const rng = mulberry32(Number(options.seed) || 1);
 
     const validRecords = (records || []).filter((r) => isValidVector(r && r.vector));
+    const stations = Array.from(
+      validRecords.reduce((map, r) => {
+        const key = String(r.station || `row_${map.size}`);
+        if (!map.has(key)) map.set(key, []);
+        map.get(key).push(r);
+        return map;
+      }, new Map()).values()
+    );
+
+    const useStationCluster = requestedMode === 'station_cluster' && stations.length >= 2;
+    const modeUsed = useStationCluster ? 'station_cluster' : 'record';
+    const fallbackReason = requestedMode === 'station_cluster' && !useStationCluster
+      ? `Station-cluster bootstrap requires >= 2 stations (found ${stations.length}); fell back to record resampling.`
+      : null;
+    const uncertaintyScope = modeUsed === 'station_cluster' ? 'station_cluster_dispersion' : 'record_dispersion';
+
     if (validRecords.length < 5) {
       return {
         status: 'skipped',
         reliable: false,
-        modeUsed: mode,
-        uncertaintyScope: mode === 'station_cluster' ? 'station_cluster_dispersion' : 'record_dispersion',
+        requestedMode,
+        modeUsed,
+        fallbackReason,
+        uncertaintyScope,
         metricLabel: 'Bootstrap Dispersion (Not a Parametric Confidence Interval)',
         requestedIterations: iterations,
         evaluatedReplicates: 0,
         excludedReplicates: iterations,
+        stationCount: stations.length,
         angularDeviationP95Deg: null,
         rmsDeg: null,
         instabilityReason: 'Fewer than 5 valid records for bootstrap.'
@@ -691,33 +710,27 @@
       return {
         status: 'skipped',
         reliable: false,
-        modeUsed: mode,
-        uncertaintyScope: mode === 'station_cluster' ? 'station_cluster_dispersion' : 'record_dispersion',
+        requestedMode,
+        modeUsed,
+        fallbackReason,
+        uncertaintyScope,
         metricLabel: 'Bootstrap Dispersion (Not a Parametric Confidence Interval)',
         requestedIterations: iterations,
         evaluatedReplicates: 0,
         excludedReplicates: iterations,
+        stationCount: stations.length,
         angularDeviationP95Deg: null,
         rmsDeg: null,
         instabilityReason: 'Reference eigenvector unavailable.'
       };
     }
 
-    const stations = Array.from(
-      validRecords.reduce((map, r) => {
-        const key = String(r.station || `row_${map.size}`);
-        if (!map.has(key)) map.set(key, []);
-        map.get(key).push(r);
-        return map;
-      }, new Map()).values()
-    );
-
     const angles = [];
     let excluded = 0;
 
     for (let it = 0; it < iterations; it++) {
       const sample = [];
-      if (mode === 'station_cluster' && stations.length >= 2) {
+      if (useStationCluster) {
         for (let s = 0; s < stations.length; s++) {
           const group = stations[Math.floor(rng() * stations.length)];
           for (const rec of group) sample.push(rec);
@@ -753,8 +766,10 @@
     return {
       status: 'completed',
       reliable,
-      modeUsed: mode,
-      uncertaintyScope: mode === 'station_cluster' ? 'station_cluster_dispersion' : 'record_dispersion',
+      requestedMode,
+      modeUsed,
+      fallbackReason,
+      uncertaintyScope,
       metricLabel: 'Bootstrap Dispersion (Not a Parametric Confidence Interval)',
       targetEigenvector,
       requestedIterations: iterations,
@@ -806,9 +821,18 @@
       if (!spatialValid) excludedSpatialCount++;
 
       const rawGen = String(raw.generation || '').trim().toUpperCase();
+      const hasInvalidGeneration = rawGen !== '' && !ALLOWED_GENERATIONS.has(rawGen);
+      if (hasInvalidGeneration) {
+        validationErrors.push({
+          code: 'INVALID_GENERATION',
+          line,
+          message: `Line ${line}: Unknown generation "${raw.generation}". Allowed: F1, F2, F3, S3.`
+        });
+      }
+
       const generation = ALLOWED_GENERATIONS.has(rawGen) ? rawGen : (meta ? meta.generation : 'F1');
 
-      const hasMismatch = Boolean(meta && meta.generation !== generation);
+      const hasMismatch = Boolean(!hasInvalidGeneration && meta && meta.generation !== generation);
       const mismatchApproved = !hasMismatch || approvedSet.has(line);
       if (hasMismatch) {
         const entry = {
@@ -828,7 +852,7 @@
         });
       }
 
-      if (!meta || !Number.isFinite(strike) || strike < 0 || strike > 360 || !Number.isFinite(dip) || dip < 0 || dip > 90) {
+      if (hasInvalidGeneration || !meta || !Number.isFinite(strike) || strike < 0 || strike > 360 || !Number.isFinite(dip) || dip < 0 || dip > 90) {
         continue;
       }
 
@@ -911,7 +935,10 @@
       bootstrapMode: o.bootstrapMode === 'station' ? 'station' : 'record',
       bootstrapIterations: Number.isFinite(o.bootstrapIterations) ? o.bootstrapIterations : 200,
       bootstrapSeed: o.bootstrapSeed,
-      clusterThreshold: Number.isFinite(o.clusterThreshold) ? o.clusterThreshold : 20,
+      bootstrapMode: o.bootstrapMode === 'station' ? 'station' : 'record',
+      bootstrapIterations: Number.isFinite(o.bootstrapIterations) ? o.bootstrapIterations : 200,
+      bootstrapSeed: o.bootstrapSeed,
+      minBootstrapValidRatio: Number.isFinite(o.minBootstrapValidRatio) ? o.minBootstrapValidRatio : 0.6,
       minBootstrapValidRatio: Number.isFinite(o.minBootstrapValidRatio) ? o.minBootstrapValidRatio : 0.6,
       includeUnreliableBootstrap: Boolean(o.includeUnreliableBootstrap),
       freezeSnapshot: o.freezeSnapshot !== false
@@ -1450,14 +1477,18 @@
     };
   }
 
+  const FROZEN_PIPELINE_STAGES = Object.freeze([...PIPELINE_STAGES]);
+  const FROZEN_ALLOWED_GENERATIONS = Object.freeze(Array.from(ALLOWED_GENERATIONS));
+
   return {
     ENGINE_VERSION,
-    PIPELINE_STAGES,
+    PIPELINE_STAGES: FROZEN_PIPELINE_STAGES,
     PHASE_MAP: deepFreezeSafe({ ...PHASE_MAP }),
     STRUCTURE_META: deepFreezeSafe({ ...STRUCTURE_META }),
-    ALLOWED_GENERATIONS,
     DEFAULT_FABRIC_THRESHOLDS: deepFreezeSafe({ ...DEFAULT_FABRIC_THRESHOLDS }),
-    getAllowedGenerations: () => Array.from(ALLOWED_GENERATIONS),
+    getPipelineStages: () => [...FROZEN_PIPELINE_STAGES],
+    getAllowedGenerations: () => [...FROZEN_ALLOWED_GENERATIONS],
+    hasAllowedGeneration: (gen) => ALLOWED_GENERATIONS.has(String(gen || '').trim().toUpperCase()),
     parseCsvRFC4180,
     normalizeObjectRows,
     validateAndNormalizeRecords,
