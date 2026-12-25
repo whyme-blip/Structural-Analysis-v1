@@ -554,7 +554,7 @@
             : 'Eligible for beta-axis (v3).',
       summary: `${subtype} (s1=${s1.toFixed(3)}, s2=${s2.toFixed(3)}, s3=${s3.toFixed(3)})`
     };
-  }}
+  }
 
   function computeFisherStats(vectors, axial = false) {
     const { valid: clean, dropped, invalidVectorCount } = sanitizeVectorBatch(vectors);
