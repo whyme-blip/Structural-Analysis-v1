@@ -337,12 +337,12 @@
   function planePoleVector(azimuthDeg, dipDeg, convention = 'rhr') {
     const az = normalizeAngle360(azimuthDeg);
     const dipDir = convention === 'dipdir' ? az : normalizeAngle360(az + 90);
+    const poleAzRad = (normalizeAngle360(dipDir + 180) * Math.PI) / 180;
     const dipRad = (dipDeg * Math.PI) / 180;
-    const ddRad = (dipDir * Math.PI) / 180;
-    // Pole to plane dipping dipDeg toward dipDir (lower-hemisphere normal)
+    // Lower-hemisphere pole lies opposite dip direction (trend = dipDir + 180°, plunge = 90° - dip)
     const sinD = Math.sin(dipRad);
     const cosD = Math.cos(dipRad);
-    const pole = [Math.sin(ddRad) * sinD, Math.cos(ddRad) * sinD, cosD];
+    const pole = [Math.sin(poleAzRad) * sinD, Math.cos(poleAzRad) * sinD, cosD];
     return toLowerHemisphere(pole);
   }
 
@@ -558,13 +558,19 @@
     const k = tensorRes.woodcock.k;
     const c = tensorRes.woodcock.c;
 
+    const isZeroVarianceArtifact = s1 >= 0.999 && s2 <= 0.001 && s3 <= 0.001;
     const hasStrength = Number.isFinite(c) && c >= cfg.minStrengthC && (s1 - s3) >= cfg.minEigenSpread;
     const isPlanarGirdle = hasStrength && (k === null || !Number.isFinite(k)) && gap23 >= gapThreshold;
 
     let category = 'Random Distribution';
     let subtype = 'Weak / Isotropic (Heuristic)';
+    let suitableForTensor = true;
 
-    if (!hasStrength) {
+    if (isZeroVarianceArtifact) {
+      category = 'Artifact / Unverified';
+      subtype = 'Zero-Variance / Duplicate Cluster (Audit Required)';
+      suitableForTensor = false;
+    } else if (!hasStrength) {
       category = 'Random Distribution';
       subtype = (!Number.isFinite(c) || c < cfg.minStrengthC) ? 'Weak Concentration (Heuristic)' : 'Low Anisotropy (Heuristic)';
     } else if (isPlanarGirdle) {
@@ -580,6 +586,30 @@
       category = 'Girdle';
       subtype = c >= cfg.strongClusterC ? 'Strong Girdle (Heuristic)' : 'Weak Girdle (Heuristic)';
     }
+
+    const isGirdle = !isZeroVarianceArtifact && category === 'Girdle';
+    const suitableForBetaAxis = isGirdle && tensorRes.n >= 5 && !degenerateV3;
+
+    return {
+      category,
+      subtype,
+      isHeuristic: true,
+      isZeroVarianceArtifact,
+      isDegenerate: isDegenerate || isZeroVarianceArtifact,
+      suitableForTensor,
+      suitableForFoldAnalysis: isGirdle && tensorRes.n >= 5,
+      suitableForBetaAxis,
+      reason: isZeroVarianceArtifact
+        ? 'Zero-variance/identical measurements detected; audit for duplicate entries or stuck instrument before fold analysis.'
+        : !isGirdle
+          ? `${category} (${subtype}); girdle required for beta axis.`
+          : tensorRes.n < 5
+            ? `Girdle N=${tensorRes.n} (< 5).`
+            : degenerateV3
+              ? `Degenerate minor eigenvalues (gap23=${gap23}).`
+              : 'Eligible for beta-axis (v3).',
+      summary: `${subtype} (s1=${s1.toFixed(3)}, s2=${s2.toFixed(3)}, s3=${s3.toFixed(3)})`
+    };
 
     const isGirdle = category === 'Girdle';
     const suitableForBetaAxis = isGirdle && tensorRes.n >= 5 && !degenerateV3;
@@ -1321,6 +1351,7 @@ const requestedMode = options.bootstrapMode === 'station' ? 'station_cluster' : 
     const findings = [];
     const limitations = [...(snapshot.limitations || [])];
     const recommendations = [...(snapshot.recommendations || [])];
+    const approvalRequired = snapshot.approvalGate?.required ?? snapshot.options?.requireMismatchApproval ?? true;
 
     for (const key of ['F1', 'F2', 'F3']) {
       const p = phases[key];
@@ -1333,10 +1364,16 @@ const requestedMode = options.bootstrapMode === 'station' ? 'station_cluster' : 
       const boot = p.bootstrap || null;
       const comp = p.comparison || {};
       const isApproved = p.reportingTier === 'approved';
+      const unapprovedLines = Array.isArray(p.approval?.unapprovedLines) ? p.approval.unapprovedLines : [];
+      const hasUnapproved = unapprovedLines.length > 0;
+      const effectiveTier = hasUnapproved
+        ? (approvalRequired ? 'provisional_pending_approval' : 'provisional_approval_bypassed')
+        : (!isApproved ? 'provisional_pending_approval' : 'approved');
 
       const summary = {
         generation: key,
-        reportingTier: p.reportingTier,
+        reportingTier: effectiveTier,
+        approvalGateBypassed: !approvalRequired && hasUnapproved,
         polyphaseContext: p.polyphaseContext || '',
         counts: p.counts,
         fabricCategory: p.fabric ? p.fabric.category : 'N/A',
@@ -1369,15 +1406,16 @@ const requestedMode = options.bootstrapMode === 'station' ? 'station_cluster' : 
       };
       generationSummaries.push(summary);
 
-     if (p.counts && p.counts.total > 0) {
-        const unapprovedLines = Array.isArray(p.approval?.unapprovedLines) ? p.approval.unapprovedLines : [];
-        const phaseIsProvisional = !isApproved || unapprovedLines.length > 0;
-        const effectiveTier = phaseIsProvisional ? 'provisional_pending_approval' : 'approved';
-        summary.reportingTier = effectiveTier;
-
-        if (phaseIsProvisional) {
-          const lineLabel = unapprovedLines.length > 0 ? unapprovedLines.join(', ') : 'unspecified';
-          findings.push(`${key} [PROVISIONAL — APPROVAL PENDING]: ${p.counts.total} record(s) include unapproved mismatch line(s) ${lineLabel}; excluded from formal conclusions.`);
+      if (p.counts && p.counts.total > 0) {
+        if (effectiveTier !== 'approved') {
+          const lineLabel = hasUnapproved ? unapprovedLines.join(', ') : 'unspecified';
+          const tag = approvalRequired
+            ? 'PROVISIONAL — APPROVAL PENDING'
+            : 'PROVISIONAL — APPROVAL GATE BYPASSED (UNVERIFIED)';
+          findings.push(`${key} [${tag}]: ${p.counts.total} record(s) include mismatch line(s) ${lineLabel}; excluded from geologist-verified conclusions.`);
+          if (!approvalRequired && hasUnapproved) {
+            limitations.push(`${key}: Approval gate was bypassed for mismatch line(s) ${lineLabel}; treat as unverified override, not geologist-approved.`);
+          }
         } else if (p.betaAxis && p.betaAxis.status === 'Calculated') {
           const bootText = boot && boot.reliable && boot.angularDeviationP95Deg != null
             ? `bootstrap dispersion P95 ${boot.angularDeviationP95Deg}° (${boot.modeUsed}, ${boot.evaluatedReplicates}/${boot.requestedIterations} valid)`
@@ -1396,8 +1434,126 @@ const requestedMode = options.bootstrapMode === 'station' ? 'station_cluster' : 
       const s3 = snapshot.s3Summary;
       const s3Fisher = s3.fisher;
       const s3Unapproved = Array.isArray(s3.unapprovedLines) ? s3.unapprovedLines : [];
-      const s3Tier = s3.reportingTier === 'provisional_pending_approval' || s3Unapproved.length > 0
-        ? 'provisional_pending_approval'
+      const s3HasUnapproved = s3Unapproved.length > 0;
+      const s3Tier = s3HasUnapproved
+        ? (approvalRequired ? 'provisional_pending_approval' : 'provisional_approval_bypassed')
+        : (s3.reportingTier || 'approved');
+
+      generationSummaries.push({
+        generation: 'S3',
+        reportingTier: s3Tier,
+        approvalGateBypassed: !approvalRequired && s3HasUnapproved,
+        polyphaseContext: s3.note || '',
+        counts: { total: s3.count, planes: s3.count, foldAxes: 0, lineations: 0 },
+        fabricCategory: 'Later Planar Fabric (Isolated)',
+        fabricSubtype: 'Post-F3 / Cleavage-Crenulation Plane',
+        woodcock: null,
+        eigenvalues: null,
+        degeneracy: null,
+        poleMaximaOrMean: s3Fisher ? s3Fisher.meanOrientation : null,
+        planeRBar: s3Fisher ? s3Fisher.rBar : null,
+        betaAxis: 'Not Applicable (S3)',
+        betaVector: null,
+        bootstrap: null,
+        measuredFoldAxis: null,
+        foldAxisDiffDeg: null,
+        foldAxisRating: 'No Evidence',
+        measuredLineation: null,
+        lineationDiffDeg: null,
+        lineationRating: 'No Evidence',
+        interpretationStatus: 'isolated_fabric',
+        interpretation: s3.note || ''
+      });
+
+      const s3Suffix = s3HasUnapproved ? ` (mismatch lines: ${s3Unapproved.join(', ')})` : '';
+      const s3Note = !approvalRequired && s3HasUnapproved ? ' — approval gate bypassed (unverified override)' : '';
+      findings.push(`S3 [${s3Tier}]: ${s3.count} planar record(s) isolated from F1–F3; mean pole ${s3Fisher ? s3Fisher.meanOrientation : 'n/a'}${s3Suffix}${s3Note}.`);
+      if (!approvalRequired && s3HasUnapproved) {
+        limitations.push(`S3: Approval gate was bypassed for mismatch line(s) ${s3Unapproved.join(', ')}; treat as unverified override, not geologist-approved.`);
+      }
+    }
+
+    const approvedBetas = generationSummaries.filter((g) => g.reportingTier === 'approved' && Array.isArray(g.betaVector));
+    let interferenceAssessment;
+    if (approvedBetas.length >= 2) {
+      const pairs = [];
+      for (let i = 0; i < approvedBetas.length; i++) {
+        for (let j = i + 1; j < approvedBetas.length; j++) {
+          const ang = angleBetweenDeg(approvedBetas[i].betaVector, approvedBetas[j].betaVector, true);
+          if (ang !== null) pairs.push({ pair: `${approvedBetas[i].generation}-${approvedBetas[j].generation}`, angleDeg: Number(ang.toFixed(1)) });
+        }
+      }
+      const maxAng = Math.max(...pairs.map((x) => x.angleDeg));
+      const minAng = Math.min(...pairs.map((x) => x.angleDeg));
+      let pattern = 'Oblique / Convergent Superposition (Heuristic)';
+      if (maxAng <= 20) pattern = 'Coaxial / Near-Coaxial Refolding (Heuristic)';
+      else if (minAng >= 70) pattern = 'Near-Orthogonal Superposition (Dome-Basin / Crescentic Candidate — Verify Outcrop Closure)';
+      interferenceAssessment = {
+        status: 'inferred_heuristic',
+        pattern,
+        pairs,
+        basis: 'Computed strictly from inter-angle between geologist-approved phase β-axes (v3); outcrop closure and facing criteria are still required to confirm Ramsay classes.'
+      };
+      findings.push(`Interference (${pattern}): ${pairs.map((x) => `${x.pair} = ${x.angleDeg}°`).join(', ')}.`);
+    } else {
+      interferenceAssessment = {
+        status: 'single_or_unapproved_phase',
+        pattern: 'Insufficient Approved Multi-Phase Axes',
+        pairs: [],
+        basis: 'At least two geologist-approved phases with calculated β-axes are required to test axis-angle interference.'
+      };
+    }
+
+    const uniqueLimitations = Array.from(new Set(limitations));
+    const uniqueRecommendations = Array.from(new Set(recommendations));
+    const reportStatus = snapshot.approvalGate && snapshot.approvalGate.blocked
+      ? 'provisional'
+      : (!approvalRequired && generationSummaries.some((g) => g.approvalGateBypassed)
+        ? 'provisional_bypassed'
+        : 'complete');
+
+    const mdLines = [
+      `# Structural Analysis Findings Report (v${snapshot.engineVersion})`,
+      `- Active Domain: **${snapshot.activeDomain || 'Blocked'}** | Status: **${reportStatus}** | Quality Score (Heuristic, Cap 95): **${snapshot.qualityAssessment?.score ?? 'N/A'}%**`,
+      `- Interference Assessment: **${interferenceAssessment.pattern}** (${interferenceAssessment.basis})`,
+      '',
+      '## Key Findings',
+      ...(findings.length ? findings.map((f) => `- ${f}`) : ['- No active generation findings.']),
+      '',
+      '## Generation Summary',
+      '| Gen | Tier | Fabric | Beta Axis | Pole Mean | FA Diff | Bootstrap P95 (Dispersion) |',
+      '| --- | --- | --- | --- | --- | --- | --- |',
+      ...generationSummaries.map(
+        (g) =>
+          `| ${g.generation} | ${g.reportingTier} | ${g.fabricSubtype} | ${g.betaAxis} | ${g.poleMaximaOrMean || '—'} | ${g.foldAxisDiffDeg != null ? `${g.foldAxisDiffDeg}° (${g.foldAxisRating})` : '—'} | ${g.bootstrap && g.bootstrap.angularDeviationP95Deg != null ? `${g.bootstrap.angularDeviationP95Deg}°` : '—'} |`
+      ),
+      '',
+      '## Limitations',
+      ...(uniqueLimitations.length ? uniqueLimitations.map((l) => `- ${l}`) : ['- None flagged.']),
+      '',
+      '## Recommendations',
+      ...(uniqueRecommendations.length ? uniqueRecommendations.map((r) => `- ${r}`) : ['- None.'])
+    ];
+
+    return {
+      title: `Structural Analysis Findings Report — Domain ${snapshot.activeDomain || 'Blocked'}`,
+      status: reportStatus,
+      summary: snapshot.regionalEvolution || '',
+      generationSummaries,
+      interferenceAssessment,
+      findings,
+      limitations: uniqueLimitations,
+      recommendations: uniqueRecommendations,
+      markdown: mdLines.join('\n')
+    };
+  }
+ 
+    if (snapshot.s3Summary && snapshot.s3Summary.count > 0) {
+      const s3 = snapshot.s3Summary;
+      const s3Fisher = s3.fisher;
+      const s3Unapproved = Array.isArray(s3.unapprovedLines) ? s3.unapprovedLines : [];
+      const s3Tier = s3Unapproved.length > 0
+        ? (approvalRequired ? 'provisional_pending_approval' : 'provisional_approval_bypassed')
         : (s3.reportingTier || 'approved');
 
       generationSummaries.push({
