@@ -1,8 +1,4 @@
-/**
- * structural-analysis.js (v2.5.1-release-candidate)
- * Standalone, zero-dependency, DOM-free structural geology analysis engine.
- * UMD/CJS compatible for GeoLogger (PWA / APK / AAB) and Node verification.
- */
+/* structural-analysis.js — Standalone UMD Structural Geology Engine (v2.5.2-rc1) */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
     module.exports = factory();
@@ -12,377 +8,406 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const ENGINE_VERSION = '2.5.1-release-candidate';
-  const MAX_QUALITY_SCORE = 95; // Non-probabilistic heuristic cap; never 100%
-  const ALLOWED_GENERATIONS = new Set(['F1', 'F2', 'F3', 'S3']);
+  const ENGINE_VERSION = '2.5.2-rc1';
+  const MAX_QUALITY_SCORE = 95;
 
   const PIPELINE_STAGES = [
-    'Import', 'Validation', 'Geometry Routing', 'Domain Partitioning',
-    'Phase Partitioning', 'Tensor Analysis', 'Eigenvalue Analysis', 'Woodcock Analysis',
-    'Fabric Classification', 'Suitability Filter', 'Processor Selection', 'Beta-axis Calculation',
-    'Bootstrap', 'Fisher Statistics', 'Measured Fold Axis Comparison', 'Measured Lineation Comparison',
-    'Evidence Matrix', 'Confidence Assessment', 'Recommendations Engine', 'Limitations Engine',
-    'Geological Interpretation', 'Regional Structural Evolution', 'Render Report'
+    'Import',
+    'Validation',
+    'Geometry Routing',
+    'Domain Partitioning',
+    'Phase Partitioning',
+    'Tensor Analysis',
+    'Eigenvalue Analysis',
+    'Woodcock Analysis',
+    'Fabric Classification',
+    'Suitability Filter',
+    'Processor Selection',
+    'Beta-axis Calculation',
+    'Bootstrap',
+    'Fisher Statistics',
+    'Measured Fold Axis Comparison',
+    'Measured Lineation Comparison',
+    'Evidence Matrix',
+    'Confidence Assessment',
+    'Recommendations Engine',
+    'Limitations Engine',
+    'Geological Interpretation',
+    'Regional Structural Evolution',
+    'Render Report'
   ];
 
   const PHASE_MAP = {
-    F1: { plane: 'S0', foldAxis: 'FA1', lineation: 'L1', refoldingNote: 'Primary bedding (S0) folded during F1' },
-    F2: { plane: 'S1', foldAxis: 'FA2', lineation: 'L2', refoldingNote: 'F1 foliation/fabric (S1) refolded during F2' },
-    F3: { plane: 'S2', foldAxis: 'FA3', lineation: 'L3', refoldingNote: 'F2 fabric (S2) refolded during F3' }
+    F1: { label: 'Phase F1 (Early)', refoldingNote: 'Early folding phase; check S0/S1 transposition.' },
+    F2: { label: 'Phase F2 (Intermediate)', refoldingNote: 'Intermediate folding phase; evaluate coaxial vs. oblique superposition.' },
+    F3: { label: 'Phase F3 (Late)', refoldingNote: 'Late folding phase; verify cross-cutting cleavage/hinges.' }
   };
 
   const STRUCTURE_META = {
-    S0: { kind: 'plane', defaultPhase: 'F1', axial: true },
-    S1: { kind: 'plane', defaultPhase: 'F2', axial: true },
-    S2: { kind: 'plane', defaultPhase: 'F3', axial: true },
-    S3: { kind: 'plane', defaultPhase: 'S3', axial: true },
-    L1: { kind: 'lineation', defaultPhase: 'F1', axial: false },
-    L2: { kind: 'lineation', defaultPhase: 'F2', axial: false },
-    L3: { kind: 'lineation', defaultPhase: 'F3', axial: false },
-    FA1: { kind: 'fold_axis', defaultPhase: 'F1', axial: true },
-    FA2: { kind: 'fold_axis', defaultPhase: 'F2', axial: true },
-    FA3: { kind: 'fold_axis', defaultPhase: 'F3', axial: true }
+    S0: { kind: 'plane', generation: 'F1', convention: 'plane' },
+    S1: { kind: 'plane', generation: 'F1', convention: 'plane' },
+    S2: { kind: 'plane', generation: 'F2', convention: 'plane' },
+    S3: { kind: 'plane', generation: 'S3', convention: 'plane' },
+    L1: { kind: 'lineation', generation: 'F1', convention: 'line' },
+    L2: { kind: 'lineation', generation: 'F2', convention: 'line' },
+    L3: { kind: 'lineation', generation: 'F3', convention: 'line' },
+    FA1: { kind: 'fold_axis', generation: 'F1', convention: 'axis' },
+    FA2: { kind: 'fold_axis', generation: 'F2', convention: 'axis' },
+    FA3: { kind: 'fold_axis', generation: 'F3', convention: 'axis' }
+  };
+
+  const ALLOWED_GENERATIONS = new Set(['F1', 'F2', 'F3', 'S3']);
+
+  const DEFAULT_FABRIC_THRESHOLDS = {
+    minStrengthC: 0.8,
+    strongClusterC: 2.0,
+    minEigenSpread: 0.05,
+    degeneracyGap: 0.05,
+    pointClusterK: 1.0
   };
 
   const HEADER_ALIASES = {
-    station: ['station', 'station_id', 'stationid', 'loc', 'location'],
-    latitude: ['latitude', 'lat', 'y'],
-    longitude: ['longitude', 'lon', 'lng', 'long', 'x'],
-    structure: ['structure', 'struct', 'type', 'measurement_type'],
-    strike: ['strike', 'trend', 'azimuth', 'az'],
-    dip: ['dip', 'plunge'],
-    generation: ['generation', 'gen', 'phase', 'deformation_phase'],
-    domain: ['domain', 'structural_domain', 'sector'],
-    lithology: ['lithology', 'lith', 'rock', 'rock_type'],
-    younging: ['younging', 'facing', 'way_up']
+    station: 'station', station_id: 'station', id: 'station',
+    latitude: 'latitude', lat: 'latitude', y: 'latitude',
+    longitude: 'longitude', lon: 'longitude', lng: 'longitude', x: 'longitude',
+    structure: 'structure', type: 'structure', fabric: 'structure',
+    strike: 'strike', azimuth: 'strike', az: 'strike', dip_dir: 'strike', dipdir: 'strike',
+    dip: 'dip', plunge: 'dip', inclination: 'dip',
+    generation: 'generation', phase: 'generation', gen: 'generation',
+    domain: 'domain', sector: 'domain', subdomain: 'domain',
+    lithology: 'lithology', rock: 'lithology',
+    younging: 'younging', facing: 'younging', way_up: 'younging'
   };
 
-  const REQUIRED_HEADERS = ['station', 'structure', 'strike', 'dip'];
-
-  // ---------------------------------------------------------------------------
-  // Deterministic PRNG, Hashing & Cycle-Safe Deep Freeze
-  // ---------------------------------------------------------------------------
-  function createRng(seed) {
-    let a = (Number.isInteger(seed) ? seed : 133742) >>> 0;
-    return function next() {
-      a |= 0;
-      a = (a + 0x6d2b79f5) | 0;
-      let t = Math.imul(a ^ (a >>> 15), 1 | a);
-      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
-  }
-
-  function hashString(str) {
-    let h = 2166136261 >>> 0;
-    const s = String(str || '');
-    for (let i = 0; i < s.length; i++) {
-      h ^= s.charCodeAt(i);
-      h = Math.imul(h, 16777619);
+  function deepFreezeSafe(obj, seen = new WeakSet()) {
+    if (!obj || typeof obj !== 'object') return obj;
+    if (seen.has(obj)) return obj;
+    seen.add(obj);
+    if (Array.isArray(obj)) {
+      for (let i = 0; i < obj.length; i++) deepFreezeSafe(obj[i], seen);
+      return Object.freeze(obj);
     }
-    return h >>> 0;
+    for (const key of Object.keys(obj)) deepFreezeSafe(obj[key], seen);
+    return Object.freeze(obj);
   }
 
-  function safeDeriveSeed(input, explicitSeed) {
-    if (explicitSeed !== undefined && explicitSeed !== null) {
-      const n = Number(explicitSeed);
-      if (Number.isInteger(n)) return n >>> 0;
-    }
-    if (typeof input === 'string') return hashString(input);
-    if (Array.isArray(input)) {
-      const seen = new WeakSet();
-      const walk = (val) => {
-        if (val === null || val === undefined) return '';
-        if (typeof val === 'bigint') return `${val.toString()}n`;
-        if (typeof val !== 'object') return String(val);
-        if (seen.has(val)) return '[Circular]';
-        seen.add(val);
-        if (Array.isArray(val)) return `[${val.map(walk).join(',')}]`;
-        return `{${Object.keys(val).sort().map((k) => `${k}:${walk(val[k])}`).join(',')}}`;
-      };
-      try {
-        return hashString(walk(input));
-      } catch (_) {
-        return 133742;
-      }
-    }
-    return 133742;
+  function isValidVector(v) {
+    return Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === 'number' && Number.isFinite(n));
   }
 
-  function deepFreezeSafe(value, seen = new WeakSet()) {
-    if (value === null || typeof value !== 'object') return value;
-    if (seen.has(value)) return value;
-    seen.add(value);
-    if (Array.isArray(value)) {
-      for (let i = 0; i < value.length; i++) deepFreezeSafe(value[i], seen);
-    } else {
-      for (const key of Object.keys(value)) deepFreezeSafe(value[key], seen);
-    }
-    return Object.freeze(value);
+  function normalizeVec(v) {
+    if (!isValidVector(v)) return null;
+    const len = Math.hypot(v[0], v[1], v[2]);
+    if (!Number.isFinite(len) || len === 0) return null;
+    return [v[0] / len, v[1] / len, v[2] / len];
   }
 
-  function normalizeKey(key) {
-    return String(key || '').toLowerCase().replace(/[^a-z0-9]/g, '_').replace(/^_+|_+$/g, '');
+  function dot(a, b) {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   }
 
-  function normalizeOptions(options = {}) {
-    const safeOpts = options && typeof options === 'object' ? options : {};
-    const approvedMismatchLines = Array.from(
-      new Set(
-        (Array.isArray(safeOpts.approvedMismatchLines) ? safeOpts.approvedMismatchLines : [])
-          .map((n) => Number(n))
-          .filter((n) => Number.isInteger(n) && n > 0)
-      )
-    );
-    return {
-      convention: safeOpts.convention === 'dipdir' ? 'dipdir' : 'rhr',
-      mismatchPolicy: safeOpts.mismatchPolicy === 'reject' ? 'reject' : 'warn',
-      requireMismatchApproval: safeOpts.requireMismatchApproval === undefined ? true : Boolean(safeOpts.requireMismatchApproval),
-      approvedMismatchLines,
-      freezeSnapshot: safeOpts.freezeSnapshot === undefined ? true : Boolean(safeOpts.freezeSnapshot),
-      bootstrapMode: ['auto', 'station', 'record'].includes(safeOpts.bootstrapMode) ? safeOpts.bootstrapMode : 'auto',
-      includeUnreliableBootstrap: Boolean(safeOpts.includeUnreliableBootstrap),
-      minBootstrapValidRatio: Number.isFinite(Number(safeOpts.minBootstrapValidRatio))
-        ? Math.max(0.1, Math.min(1, Number(safeOpts.minBootstrapValidRatio)))
-        : 0.5,
-      clusterThreshold: Number.isFinite(Number(safeOpts.clusterThreshold))
-        ? Math.max(1.0, Math.min(10, Number(safeOpts.clusterThreshold)))
-        : 1.2,
-      degeneracyThreshold: Number.isFinite(Number(safeOpts.degeneracyThreshold))
-        ? Math.max(0.005, Math.min(0.5, Number(safeOpts.degeneracyThreshold)))
-        : 0.05,
-      maxCorrectableErrors: Number.isFinite(Number(safeOpts.maxCorrectableErrors))
-        ? Math.max(0, Math.floor(Number(safeOpts.maxCorrectableErrors)))
-        : 3,
-      driftToleranceMeters: Number.isFinite(Number(safeOpts.driftToleranceMeters))
-        ? Math.max(0, Number(safeOpts.driftToleranceMeters))
-        : 50,
-      bootstrapIterations: Number.isFinite(Number(safeOpts.bootstrapIterations))
-        ? Math.max(1000, Math.floor(Number(safeOpts.bootstrapIterations)))
-        : 1000,
-      domainFilter: typeof safeOpts.domainFilter === 'string' && safeOpts.domainFilter.trim()
-        ? safeOpts.domainFilter.trim()
-        : 'ALL',
-      bootstrapSeed: safeOpts.bootstrapSeed
-    };
+  function toLowerHemisphere(v) {
+    const n = normalizeVec(v);
+    if (!n) return null;
+    return n[2] < 0 ? [-n[0], -n[1], -n[2]] : n;
   }
 
-  // ---------------------------------------------------------------------------
-  // Header Normalization (Shared by CSV & Object-Array Imports)
-  // ---------------------------------------------------------------------------
-  function mapHeaderIndices(rawHeaders) {
-    const headerMap = {};
-    const collisions = [];
-    rawHeaders.forEach((h, idx) => {
-      const norm = normalizeKey(h);
-      for (const [canonical, aliases] of Object.entries(HEADER_ALIASES)) {
-        if (aliases.includes(norm)) {
-          if (canonical in headerMap) {
-            collisions.push({ canonical, header: h, index: idx });
-          } else {
-            headerMap[canonical] = idx;
-          }
-        }
-      }
-    });
-    return { headerMap, collisions };
+  function normalizeHeaderKey(raw) {
+    const k = String(raw || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+    return HEADER_ALIASES[k] || k;
   }
 
-  function normalizeObjectRows(rawObjects) {
-    const missingHeaderRows = [];
-    const rows = rawObjects.map((obj, idx) => {
-      const line = Number.isFinite(Number(obj?._line)) ? Number(obj._line) : idx + 2;
-      const out = { _line: line };
-      const present = new Set();
-      for (const [k, v] of Object.entries(obj || {})) {
-        if (k === '_line') continue;
-        const norm = normalizeKey(k);
-        for (const [canonical, aliases] of Object.entries(HEADER_ALIASES)) {
-          if (aliases.includes(norm) && !(canonical in out)) {
-            out[canonical] = v === null || v === undefined ? '' : String(v).trim();
-            present.add(canonical);
-          }
-        }
-      }
-      const missing = REQUIRED_HEADERS.filter((req) => !present.has(req));
-      if (missing.length > 0) missingHeaderRows.push({ line, missing });
-      return out;
-    });
-    const headers = rows.length > 0 ? Object.keys(rows[0]).filter((k) => k !== '_line') : [];
-    const errors = missingHeaderRows.length > 0
-      ? [{ code: 'MISSING_REQUIRED_HEADERS', line: missingHeaderRows[0].line, message: `Missing required fields: ${missingHeaderRows[0].missing.join(', ')}.` }]
-      : [];
-    return { headers, rows, errors, warnings: [] };
-  }
-
-  // ---------------------------------------------------------------------------
-  // RFC-4180 CSV Parser
-  // ---------------------------------------------------------------------------
-  function parseCsvRFC4180(input) {
+  function parseCsvRFC4180(text) {
     const errors = [];
     const warnings = [];
-    if (typeof input !== 'string' || input.trim().length === 0) {
-      errors.push({ code: 'EMPTY_CSV', line: 1, message: 'CSV input is empty.' });
-      return { headers: [], rows: [], errors, warnings };
+    if (typeof text !== 'string' || text.trim() === '') {
+      return { headers: [], rows: [], errors: [{ code: 'EMPTY_CSV', message: 'CSV input is empty.' }], warnings };
     }
-    const text = input.replace(/^\uFEFF/, '');
-    const records = [];
-    let currentRow = [];
+
+    const src = text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text;
+    const table = [];
+    let row = [];
     let field = '';
     let inQuotes = false;
-    let justClosedQuote = false;
-    let rowStartLine = 1;
+    let quotedField = false;
     let line = 1;
-    let i = 0;
+    let fieldStartLine = 1;
 
-    while (i < text.length) {
-      const ch = text[i];
-      const next = text[i + 1];
+    const pushField = () => {
+      row.push({ value: field, quoted: quotedField, line: fieldStartLine });
+      field = '';
+      quotedField = false;
+    };
+
+    for (let i = 0; i < src.length; i++) {
+      const ch = src[i];
+      const next = src[i + 1];
+
       if (inQuotes) {
-        if (ch === '"' && next === '"') { field += '"'; i += 2; continue; }
-        if (ch === '"') { inQuotes = false; justClosedQuote = true; i += 1; continue; }
-        if (ch === '\r' && next === '\n') { field += '\n'; line += 1; i += 2; continue; }
-        if (ch === '\n' || ch === '\r') { field += '\n'; line += 1; i += 1; continue; }
-        field += ch; i += 1; continue;
-      }
-      if (justClosedQuote) {
-        if (ch === ' ' || ch === '\t') { i += 1; continue; }
-        if (ch === ',') { justClosedQuote = false; currentRow.push(field.trim()); field = ''; i += 1; continue; }
-        if ((ch === '\r' && next === '\n') || ch === '\n' || ch === '\r') {
-          justClosedQuote = false; currentRow.push(field.trim()); records.push({ line: rowStartLine, cells: currentRow });
-          currentRow = []; field = ''; line += 1; rowStartLine = line; i += ch === '\r' && next === '\n' ? 2 : 1; continue;
+        if (ch === '"') {
+          if (next === '"') {
+            field += '"';
+            i++;
+          } else {
+            inQuotes = false;
+          }
+        } else {
+          if (ch === '\n') line++;
+          field += ch;
         }
-        errors.push({ code: 'INVALID_TRAILING_QUOTE_CHARS', line, message: `Invalid character "${ch}" after closing quote on line ${line}.` });
-        return { headers: [], rows: [], errors, warnings };
+      } else {
+        if (ch === '"' && field.length === 0 && !quotedField) {
+          inQuotes = true;
+          quotedField = true;
+          fieldStartLine = line;
+        } else if (ch === '"') {
+          errors.push({
+            code: 'INVALID_TRAILING_QUOTE_CHARS',
+            line,
+            message: `Line ${line}: Unexpected quotation mark inside or after field.`
+          });
+          field += ch;
+        } else if (ch === ',') {
+          pushField();
+        } else if (ch === '\r' && next === '\n') {
+          pushField();
+          table.push(row);
+          row = [];
+          line++;
+          i++;
+          fieldStartLine = line;
+        } else if (ch === '\n' || ch === '\r') {
+          pushField();
+          table.push(row);
+          row = [];
+          if (ch === '\r' || next !== '\n') line++;
+          fieldStartLine = line;
+        } else {
+          if (field.length === 0) fieldStartLine = line;
+          field += ch;
+        }
       }
-      if (ch === '"' && field.length === 0) { inQuotes = true; i += 1; continue; }
-      if (ch === ',') { currentRow.push(field.trim()); field = ''; i += 1; continue; }
-      if (ch === '\r' && next === '\n') {
-        currentRow.push(field.trim()); records.push({ line: rowStartLine, cells: currentRow });
-        currentRow = []; field = ''; line += 1; rowStartLine = line; i += 2; continue;
-      }
-      if (ch === '\n' || ch === '\r') {
-        currentRow.push(field.trim()); records.push({ line: rowStartLine, cells: currentRow });
-        currentRow = []; field = ''; line += 1; rowStartLine = line; i += 1; continue;
-      }
-      field += ch; i += 1;
     }
 
     if (inQuotes) {
-      errors.push({ code: 'UNCLOSED_QUOTE', line: rowStartLine, message: 'Malformed CSV: unclosed quoted field.' });
-      return { headers: [], rows: [], errors, warnings };
+      errors.push({ code: 'UNCLOSED_QUOTE', line, message: `Line ${line}: Unclosed quoted field.` });
     }
-    if (field.length > 0 || currentRow.length > 0) {
-      currentRow.push(field.trim());
-      records.push({ line: rowStartLine, cells: currentRow });
+    if (field.length > 0 || quotedField || row.length > 0) {
+      pushField();
+      table.push(row);
     }
-    const nonEmpty = records.filter((r) => r.cells.some((c) => c !== ''));
-    if (nonEmpty.length < 2) {
-      errors.push({ code: 'MISSING_ROWS', line: 1, message: 'CSV must include header and at least one row.' });
-      return { headers: nonEmpty[0]?.cells || [], rows: [], errors, warnings };
+
+    const nonEmpty = table.filter((r) => r.some((cell) => String(cell.value || '').trim() !== ''));
+    if (nonEmpty.length === 0) {
+      return { headers: [], rows: [], errors: [{ code: 'EMPTY_CSV', message: 'CSV contains no data rows.' }], warnings };
     }
-    const rawHeaders = nonEmpty[0].cells;
-    const { headerMap, collisions } = mapHeaderIndices(rawHeaders);
-    for (const c of collisions) {
-      warnings.push({
-        code: 'DUPLICATE_HEADER_ALIAS',
-        line: nonEmpty[0].line,
-        message: `Duplicate alias "${c.header}" for "${c.canonical}" ignored at column ${c.index + 1}.`
-      });
-    }
-    const missingRequired = REQUIRED_HEADERS.filter((req) => !(req in headerMap));
-    if (missingRequired.length > 0) {
-      errors.push({ code: 'MISSING_REQUIRED_HEADERS', line: nonEmpty[0].line, message: `Missing required columns: ${missingRequired.join(', ')}.` });
-      return { headers: rawHeaders, rows: [], errors, warnings };
-    }
-    const rows = nonEmpty.slice(1).map((rec) => {
-      const obj = { _line: rec.line };
-      for (const [canonical, idx] of Object.entries(headerMap)) obj[canonical] = idx < rec.cells.length ? rec.cells[idx] : '';
-      if (rec.cells.length !== rawHeaders.length) {
-        warnings.push({ code: 'COLUMN_COUNT_MISMATCH', line: rec.line, message: `Row has ${rec.cells.length} fields; expected ${rawHeaders.length}.` });
+
+    const rawHeaders = nonEmpty[0].map((c) => String(c.value || '').trim());
+    const headers = rawHeaders.map(normalizeHeaderKey);
+    const seenCanon = new Map();
+    headers.forEach((canon, idx) => {
+      if (!canon) return;
+      if (seenCanon.has(canon)) {
+        warnings.push({
+          code: 'DUPLICATE_HEADER_ALIAS',
+          line: 1,
+          message: `Duplicate normalized header "${canon}" from column "${rawHeaders[idx]}" (conflicts with "${rawHeaders[seenCanon.get(canon)]}").`
+        });
+      } else {
+        seenCanon.set(canon, idx);
       }
-      return obj;
     });
-    return { headers: rawHeaders, rows, errors, warnings };
+
+    const required = ['station', 'latitude', 'longitude', 'structure', 'strike', 'dip'];
+    const missing = required.filter((req) => !headers.includes(req));
+    if (missing.length > 0) {
+      errors.push({
+        code: 'MISSING_REQUIRED_HEADERS',
+        line: 1,
+        message: `Missing required header(s): ${missing.join(', ')}.`
+      });
+      return { headers, rows: [], errors, warnings };
+    }
+
+    const rows = [];
+    for (let r = 1; r < nonEmpty.length; r++) {
+      const cells = nonEmpty[r];
+      const rec = { _line: cells[0]?.line || r + 1 };
+      for (let c = 0; c < headers.length; c++) {
+        const key = headers[c];
+        if (!key) continue;
+        const val = cells[c] ? cells[c].value : '';
+        if (!(key in rec)) rec[key] = typeof val === 'string' ? val.trim() : val;
+      }
+      rows.push(rec);
+    }
+
+    return { headers, rows, errors, warnings };
   }
 
-  // ---------------------------------------------------------------------------
-  // Vector Algebra, Plane/Pole Geometry & True Schmidt Projection
-  // ---------------------------------------------------------------------------
-  const deg2rad = (d) => (d * Math.PI) / 180;
-  const rad2deg = (r) => ((r * 180) / Math.PI + 360) % 360;
+  function normalizeObjectRows(inputRows) {
+    const errors = [];
+    const warnings = [];
+    if (!Array.isArray(inputRows) || inputRows.length === 0) {
+      return { headers: [], rows: [], errors: [{ code: 'EMPTY_ROWS', message: 'No object rows supplied.' }], warnings };
+    }
 
-  function isValidVector(v) {
-    return Array.isArray(v) && v.length === 3 && v.every(Number.isFinite) && Math.hypot(v[0], v[1], v[2]) > 1e-9;
+    // Union-of-keys schema check across all rows (handles heterogeneous sparse objects)
+    const headerSet = new Set();
+    const seenCanon = new Map();
+    for (const item of inputRows) {
+      if (!item || typeof item !== 'object') continue;
+      for (const rawKey of Object.keys(item)) {
+        if (rawKey.startsWith('_')) continue;
+        const canon = normalizeHeaderKey(rawKey);
+        headerSet.add(canon);
+        if (seenCanon.has(canon) && seenCanon.get(canon) !== rawKey) {
+          warnings.push({
+            code: 'DUPLICATE_HEADER_ALIAS',
+            line: item._line || null,
+            message: `Duplicate normalized field "${canon}" across keys "${seenCanon.get(canon)}" and "${rawKey}".`
+          });
+        } else {
+          seenCanon.set(canon, rawKey);
+        }
+      }
+    }
+
+    const headers = Array.from(headerSet);
+    const required = ['station', 'latitude', 'longitude', 'structure', 'strike', 'dip'];
+    const missing = required.filter((req) => !headerSet.has(req));
+    if (missing.length > 0) {
+      errors.push({
+        code: 'MISSING_REQUIRED_HEADERS',
+        line: 1,
+        message: `Missing required field(s) across dataset: ${missing.join(', ')}.`
+      });
+      return { headers, rows: [], errors, warnings };
+    }
+
+    const rows = inputRows.map((item, idx) => {
+      const rec = { _line: item && typeof item._line === 'number' ? item._line : idx + 2 };
+      if (!item || typeof item !== 'object') return rec;
+      for (const [rawKey, val] of Object.entries(item)) {
+        if (rawKey.startsWith('_')) continue;
+        const canon = normalizeHeaderKey(rawKey);
+        if (!(canon in rec)) {
+          rec[canon] = val == null ? '' : String(val).trim();
+        }
+      }
+      return rec;
+    });
+
+    return { headers, rows, errors, warnings };
   }
-  function tryNormVec(v) {
-    if (!isValidVector(v)) return null;
-    const m = Math.hypot(v[0], v[1], v[2]);
-    return [v[0] / m, v[1] / m, v[2] / m];
+
+  function parseStrictNumber(raw) {
+    if (raw === null || raw === undefined) return NaN;
+    const s = String(raw).trim();
+    if (s === '') return NaN;
+    const n = Number(s);
+    return Number.isFinite(n) ? n : NaN;
   }
-  function dot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
-  function toLowerHemisphere(v) {
-    const n = tryNormVec(v);
-    return n ? (n[2] < 0 ? [-n[0], -n[1], -n[2]] : n) : null;
+
+  function normalizeAngle360(deg) {
+    const m = deg % 360;
+    return m < 0 ? m + 360 : m;
   }
+
   function trendPlungeToVector(trendDeg, plungeDeg) {
-    const t = deg2rad(trendDeg), p = deg2rad(plungeDeg), cp = Math.cos(p);
-    return tryNormVec([cp * Math.sin(t), cp * Math.cos(t), Math.sin(p)]);
+    const t = (normalizeAngle360(trendDeg) * Math.PI) / 180;
+    const p = (plungeDeg * Math.PI) / 180;
+    const cp = Math.cos(p);
+    return normalizeVec([Math.sin(t) * cp, Math.cos(t) * cp, Math.sin(p)]);
   }
-  function vectorToTrendPlunge(v) {
-    const h = toLowerHemisphere(v);
-    if (!h) return null;
-    const plunge = (Math.asin(Math.max(-1, Math.min(1, h[2]))) * 180) / Math.PI;
-    const trend = rad2deg(Math.atan2(h[0], h[1]));
+
+  function vectorToTrendPlunge(vec) {
+    const v = toLowerHemisphere(vec);
+    if (!v) return { trend: null, plunge: null, formatted: 'N/A' };
+    const plungeRad = Math.asin(Math.max(-1, Math.min(1, v[2])));
+    const trendDeg = normalizeAngle360((Math.atan2(v[0], v[1]) * 180) / Math.PI);
+    const plungeDeg = (plungeRad * 180) / Math.PI;
     return {
-      trend: Number(trend.toFixed(1)),
-      plunge: Number(Math.abs(plunge).toFixed(1)),
-      formatted: `${String(Math.round(trend % 360)).padStart(3, '0')}/${String(Math.round(Math.abs(plunge))).padStart(2, '0')}`
+      trend: Number(trendDeg.toFixed(1)),
+      plunge: Number(Math.max(0, plungeDeg).toFixed(1)),
+      formatted: `${trendDeg.toFixed(1).padStart(5, '0')}/${Math.max(0, plungeDeg).toFixed(1)}`
     };
   }
-  function planePoleVector(strikeDeg, dipDeg, convention = 'rhr') {
-    const dipDir = convention === 'dipdir' ? strikeDeg : (strikeDeg + 90) % 360;
-    const dipRad = deg2rad(dipDeg), dirRad = deg2rad(dipDir), sinDip = Math.sin(dipRad);
-    return toLowerHemisphere([sinDip * Math.sin(dirRad), sinDip * Math.cos(dirRad), Math.cos(dipRad)]);
+
+  function planePoleVector(azimuthDeg, dipDeg, convention = 'rhr') {
+    const az = normalizeAngle360(azimuthDeg);
+    const dipDir = convention === 'dipdir' ? az : normalizeAngle360(az + 90);
+    const dipRad = (dipDeg * Math.PI) / 180;
+    const ddRad = (dipDir * Math.PI) / 180;
+    // Pole to plane dipping dipDeg toward dipDir (lower-hemisphere normal)
+    const sinD = Math.sin(dipRad);
+    const cosD = Math.cos(dipRad);
+    const pole = [Math.sin(ddRad) * sinD, Math.cos(ddRad) * sinD, cosD];
+    return toLowerHemisphere(pole);
   }
-  function angleBetweenDeg(a, b, axial = true) {
-    const va = tryNormVec(a), vb = tryNormVec(b);
+
+  function angleBetweenDeg(a, b, axial = false) {
+    const va = normalizeVec(a);
+    const vb = normalizeVec(b);
     if (!va || !vb) return null;
     let d = dot(va, vb);
     if (axial) d = Math.abs(d);
-    return (Math.acos(Math.max(-1, Math.min(1, d))) * 180) / Math.PI;
-  }
-  function schmidtProject(v) {
-    const h = toLowerHemisphere(v);
-    if (!h) return null;
-    const r = Math.sqrt(Math.max(0, 1 - h[2]));
-    const az = Math.atan2(h[0], h[1]);
-    return { projection: 'schmidt_equal_area', x: r * Math.sin(az), y: -r * Math.cos(az) };
-  }
-  function haversineMeters(lat1, lon1, lat2, lon2) {
-    const R = 6371000, dLat = deg2rad(lat2 - lat1), dLon = deg2rad(lon2 - lon1);
-    const a = Math.sin(dLat / 2) ** 2 + Math.cos(deg2rad(lat1)) * Math.cos(deg2rad(lat2)) * Math.sin(dLon / 2) ** 2;
-    return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
+    d = Math.max(-1, Math.min(1, d));
+    return (Math.acos(d) * 180) / Math.PI;
   }
 
-  // ---------------------------------------------------------------------------
-  // Jacobi Eigendecomposition, Tensor, Fabric, Fisher & Bootstrap
-  // ---------------------------------------------------------------------------
-  function jacobiEigen3x3(mat, maxIterations = 100, tol = 1e-12) {
-    const orig = mat.map((r) => r.slice());
-    const traceInput = orig[0][0] + orig[1][1] + orig[2][2];
-    const A = orig.map((r) => r.slice());
+  function schmidtProject(vec) {
+    const v = toLowerHemisphere(vec);
+    if (!v) return null;
+    const r = Math.sqrt(Math.max(0, 1 - v[2]));
+    const horiz = Math.hypot(v[0], v[1]);
+    if (horiz < 1e-12) return { x: 0, y: 0 };
+    return { x: (v[0] / horiz) * r, y: -(v[1] / horiz) * r };
+  }
+
+  function sanitizeVectorBatch(vectors) {
+    const valid = [];
+    const dropped = [];
+    let invalidVectorCount = 0;
+    for (let i = 0; i < (vectors || []).length; i++) {
+      const n = normalizeVec(vectors[i]);
+      if (!n) {
+        invalidVectorCount++;
+        dropped.push(i);
+      } else {
+        valid.push(n);
+      }
+    }
+    return { valid, dropped, invalidVectorCount };
+  }
+
+  function jacobiEigen3x3(mat, maxIter = 60, eps = 1e-12) {
+    if (!Array.isArray(mat) || mat.length !== 3 || mat.some((r) => !Array.isArray(r) || r.length !== 3)) {
+      throw new Error('Matrix must be 3x3.');
+    }
+    const A = mat.map((row) => row.map((v) => {
+      if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error('Matrix contains non-finite value.');
+      return v;
+    }));
+
+    const symErr = Math.max(
+      Math.abs(A[0][1] - A[1][0]),
+      Math.abs(A[0][2] - A[2][0]),
+      Math.abs(A[1][2] - A[2][1])
+    );
+    if (symErr > 1e-7) {
+      throw new Error(`Matrix is not symmetric (max asymmetry=${symErr.toExponential(2)}).`);
+    }
+
+    const traceOrig = A[0][0] + A[1][1] + A[2][2];
     const V = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
-    let iterations = 0;
-    let maxOffDiag = 0;
+    let iter = 0;
 
-    for (let iter = 0; iter < maxIterations; iter++) {
-      iterations = iter + 1;
-      let p = 0, q = 1;
-      maxOffDiag = Math.abs(A[0][1]);
-      if (Math.abs(A[0][2]) > maxOffDiag) { p = 0; q = 2; maxOffDiag = Math.abs(A[0][2]); }
-      if (Math.abs(A[1][2]) > maxOffDiag) { p = 1; q = 2; maxOffDiag = Math.abs(A[1][2]); }
-      if (maxOffDiag < tol) break;
+    for (; iter < maxIter; iter++) {
+      let p = 0, q = 1, maxOff = Math.abs(A[0][1]);
+      if (Math.abs(A[0][2]) > maxOff) { p = 0; q = 2; maxOff = Math.abs(A[0][2]); }
+      if (Math.abs(A[1][2]) > maxOff) { p = 1; q = 2; maxOff = Math.abs(A[1][2]); }
+      if (maxOff < eps) break;
 
       const app = A[p][p], aqq = A[q][q], apq = A[p][q];
       const tau = (aqq - app) / (2 * apq);
@@ -398,103 +423,112 @@
       for (let r = 0; r < 3; r++) {
         if (r !== p && r !== q) {
           const arp = A[r][p], arq = A[r][q];
-          A[r][p] = A[p][r] = c * arp - s * arq;
-          A[r][q] = A[q][r] = s * arp + c * arq;
+          A[r][p] = c * arp - s * arq; A[p][r] = A[r][p];
+          A[r][q] = s * arp + c * arq; A[q][r] = A[r][q];
         }
+      }
+      for (let r = 0; r < 3; r++) {
         const vrp = V[r][p], vrq = V[r][q];
         V[r][p] = c * vrp - s * vrq;
         V[r][q] = s * vrp + c * vrq;
       }
     }
 
-    const pairs = [0, 1, 2].map((i) => {
-      const vec = [V[0][i], V[1][i], V[2][i]];
-      return { value: A[i][i], rawValue: A[i][i], vector: tryNormVec(vec) || vec };
-    });
-    pairs.sort((a, b) => b.value - a.value);
+    const finalOffDiag = Math.max(Math.abs(A[0][1]), Math.abs(A[0][2]), Math.abs(A[1][2]));
+    const converged = finalOffDiag <= eps * 100;
 
-    const values = pairs.map((p) => Math.max(0, p.value));
-    const vectors = pairs.map((p) => toLowerHemisphere(p.vector) || p.vector);
-    const traceOutput = values[0] + values[1] + values[2];
+    const pairs = [0, 1, 2].map((i) => ({
+      val: A[i][i],
+      vec: toLowerHemisphere([V[0][i], V[1][i], V[2][i]]) || [0, 0, 1]
+    })).sort((a, b) => b.val - a.val);
 
-    let maxOrthoErr = 0;
-    for (let i = 0; i < 3; i++) {
-      for (let j = i; j < 3; j++) {
-        const d = dot(vectors[i], vectors[j]);
-        const err = i === j ? Math.abs(d - 1) : Math.abs(d);
-        if (err > maxOrthoErr) maxOrthoErr = err;
+    const values = pairs.map((x) => x.val);
+    const vectors = pairs.map((x) => x.vec);
+
+    const traceErr = Math.abs(values[0] + values[1] + values[2] - traceOrig);
+    const orthoErr = Math.max(
+      Math.abs(dot(vectors[0], vectors[1])),
+      Math.abs(dot(vectors[0], vectors[2])),
+      Math.abs(dot(vectors[1], vectors[2]))
+    );
+
+    const recon = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+    for (let k = 0; k < 3; k++) {
+      for (let i = 0; i < 3; i++) {
+        for (let j = 0; j < 3; j++) recon[i][j] += values[k] * vectors[k][i] * vectors[k][j];
       }
     }
-
-    let maxReconErr = 0;
-    for (let r = 0; r < 3; r++) {
-      for (let cIdx = 0; cIdx < 3; cIdx++) {
-        const recon =
-          pairs[0].rawValue * vectors[0][r] * vectors[0][cIdx] +
-          pairs[1].rawValue * vectors[1][r] * vectors[1][cIdx] +
-          pairs[2].rawValue * vectors[2][r] * vectors[2][cIdx];
-        const err = Math.abs(recon - orig[r][cIdx]);
-        if (err > maxReconErr) maxReconErr = err;
-      }
+    let reconErr = 0;
+    for (let i = 0; i < 3; i++) {
+      for (let j = 0; j < 3; j++) reconErr = Math.max(reconErr, Math.abs(recon[i][j] - mat[i][j]));
     }
 
     return {
       values,
       vectors,
+      iterations: iter,
       diagnostics: {
-        converged: maxOffDiag < tol,
-        iterations,
-        maxOffDiagonal: Number(maxOffDiag.toExponential(2)),
-        traceInput: Number(traceInput.toFixed(6)),
-        traceOutput: Number(traceOutput.toFixed(6)),
-        traceError: Number(Math.abs(traceInput - traceOutput).toExponential(2)),
-        maxOrthogonalityError: Number(maxOrthoErr.toExponential(2)),
-        reconstructionError: Number(maxReconErr.toExponential(2))
+        converged,
+        finalOffDiag: finalOffDiag.toExponential(2),
+        traceError: traceErr.toExponential(2),
+        maxOrthogonalityError: orthoErr.toExponential(2),
+        reconstructionError: reconErr.toExponential(2)
       }
     };
   }
 
-  function sanitizeVectorBatch(vectors) {
-    const valid = [], dropped = [];
-    (vectors || []).forEach((v, index) => {
-      const n = tryNormVec(v);
-      if (n) valid.push(n);
-      else dropped.push({ index, reason: 'Non-finite or near-zero vector' });
-    });
-    return { valid, dropped, invalidVectorCount: dropped.length };
-  }
-
   function computeOrientationTensor(vectors, options = {}) {
-    const threshold = Number.isFinite(Number(options.degeneracyThreshold)) ? Number(options.degeneracyThreshold) : 0.05;
-    const { valid: clean, dropped, invalidVectorCount } = sanitizeVectorBatch(vectors);
-    const n = clean.length;
-    if (n === 0) {
-      return { n: 0, invalidVectorCount, droppedVectors: dropped, tensor: null, eigenvalues: null, eigenvectors: null, eigenDiagnostics: null, degeneracy: { isDegenerate: true, degenerateV1: true, degenerateV2: true, degenerateV3: true }, woodcock: null, stability: 0 };
-    }
+    const { valid } = sanitizeVectorBatch(vectors);
+    const n = valid.length;
+    if (n < 3) return null;
+
+    const threshCfg = options.fabricThresholds || DEFAULT_FABRIC_THRESHOLDS;
+    const gapThreshold = Number.isFinite(options.degeneracyThreshold)
+      ? options.degeneracyThreshold
+      : (threshCfg.degeneracyGap ?? 0.05);
+
     const T = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
-    for (const u of clean) for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) T[i][j] += (u[i] * u[j]) / n;
+    for (const v of valid) {
+      for (let i = 0; i < 3; i++) {
+        for (let j = 0; j < 3; j++) T[i][j] += v[i] * v[j];
+      }
+    }
+    for (let i = 0; i < 3; i++) {
+      for (let j = 0; j < 3; j++) T[i][j] /= n;
+    }
+
     const eig = jacobiEigen3x3(T);
     const [s1, s2, s3] = eig.values;
-    const gap12 = s1 - s2, gap23 = s2 - s3;
-    const degenerateV1 = gap12 < threshold, degenerateV3 = gap23 < threshold, degenerateV2 = degenerateV1 && degenerateV3;
-    const woodcockK = gap12 > 1e-6 && gap23 > 1e-6 ? Math.log(Math.max(1e-6, s1) / Math.max(1e-6, s2)) / Math.log(Math.max(1e-6, s2) / Math.max(1e-6, s3)) : null;
-    const woodcockC = Math.log(Math.max(1e-6, s1) / Math.max(1e-6, s3));
+    const safeS3 = Math.max(1e-6, s3);
+    const safeS2 = Math.max(1e-6, s2);
+    const k = s2 > 1e-6 && safeS3 > 1e-6 ? Number((Math.log(s1 / safeS2) / Math.log(safeS2 / safeS3)).toFixed(3)) : null;
+    const c = safeS3 > 1e-6 ? Number(Math.log(s1 / safeS3).toFixed(3)) : null;
+
+    const gap12 = Number((s1 - s2).toFixed(4));
+    const gap23 = Number((s2 - s3).toFixed(4));
+    const degenerateV12 = gap12 < gapThreshold;
+    const degenerateV3 = gap23 < gapThreshold;
+    const isDegenerate = degenerateV12 || degenerateV3 || !eig.diagnostics.converged;
+    const stability = Number(Math.max(0, Math.min(1, (s1 - s3) / Math.max(1e-6, s1))).toFixed(3));
+
     return {
-      n, invalidVectorCount, droppedVectors: dropped, tensor: T,
+      n,
+      tensor: T,
       eigenvalues: { s1, s2, s3 },
       eigenvectors: { v1: eig.vectors[0], v2: eig.vectors[1], v3: eig.vectors[2] },
-      eigenDiagnostics: eig.diagnostics,
-      degeneracy: { threshold, gap12: Number(gap12.toFixed(4)), gap23: Number(gap23.toFixed(4)), degenerateV1, degenerateV2, degenerateV3, isDegenerate: degenerateV1 || degenerateV3 },
-      woodcock: { k: woodcockK !== null && Number.isFinite(woodcockK) ? Number(woodcockK.toFixed(3)) : null, c: Number.isFinite(woodcockC) ? Number(woodcockC.toFixed(3)) : null },
-      stability: Number(Math.max(0, Math.min(1, (s1 - s3) * Math.min(1, n / 15))).toFixed(3))
+      woodcock: { k, c },
+      degeneracy: { gap12, gap23, degenerateV12, degenerateV3, isDegenerate, threshold: gapThreshold },
+      diagnostics: eig.diagnostics,
+      stability
     };
   }
 
-  function classifyFabric(tensorRes) {
+  function classifyFabric(tensorRes, thresholds = DEFAULT_FABRIC_THRESHOLDS) {
     if (!tensorRes || tensorRes.n < 3 || !tensorRes.eigenvalues || !tensorRes.woodcock) {
       return {
         category: 'Random Distribution',
         subtype: 'Insufficient Sample',
+        isHeuristic: true,
         suitableForTensor: false,
         suitableForFoldAnalysis: false,
         suitableForBetaAxis: false,
@@ -502,37 +536,37 @@
       };
     }
 
+    const cfg = { ...DEFAULT_FABRIC_THRESHOLDS, ...(thresholds || {}) };
     const { s1, s2, s3 } = tensorRes.eigenvalues;
     const deg = tensorRes.degeneracy || {};
     const gap23 = Number.isFinite(Number(deg.gap23)) ? Number(deg.gap23) : (s2 - s3);
     const degenerateV3 = Boolean(deg.degenerateV3);
     const isDegenerate = Boolean(deg.isDegenerate);
-    const gapThreshold = Number.isFinite(Number(deg.threshold)) ? Number(deg.threshold) : 0.05;
-
+    const gapThreshold = Number.isFinite(Number(deg.threshold)) ? Number(deg.threshold) : cfg.degeneracyGap;
     const k = tensorRes.woodcock.k;
     const c = tensorRes.woodcock.c;
 
-    const hasStrength = Number.isFinite(c) && c >= 0.8 && (s1 - s3) >= gapThreshold;
+    const hasStrength = Number.isFinite(c) && c >= cfg.minStrengthC && (s1 - s3) >= cfg.minEigenSpread;
     const isPlanarGirdle = hasStrength && (k === null || !Number.isFinite(k)) && gap23 >= gapThreshold;
 
     let category = 'Random Distribution';
-    let subtype = 'Weak / Isotropic';
+    let subtype = 'Weak / Isotropic (Heuristic)';
 
     if (!hasStrength) {
       category = 'Random Distribution';
-      subtype = (!Number.isFinite(c) || c < 0.8) ? 'Weak Concentration' : 'Low Anisotropy';
+      subtype = (!Number.isFinite(c) || c < cfg.minStrengthC) ? 'Weak Concentration (Heuristic)' : 'Low Anisotropy (Heuristic)';
     } else if (isPlanarGirdle) {
       category = 'Girdle';
-      subtype = 'Symmetric / Planar Girdle';
+      subtype = 'Symmetric / Planar Girdle (Heuristic)';
     } else if (k === null || !Number.isFinite(k)) {
       category = 'Random Distribution';
-      subtype = 'Degenerate / Ambiguous';
-    } else if (k >= 1.0) {
+      subtype = 'Degenerate / Ambiguous (Heuristic)';
+    } else if (k >= cfg.pointClusterK) {
       category = 'Point Cluster';
-      subtype = c >= 2.0 ? 'Strong Point Cluster' : 'Weak Point Cluster';
+      subtype = c >= cfg.strongClusterC ? 'Strong Point Cluster (Heuristic)' : 'Weak Point Cluster (Heuristic)';
     } else {
       category = 'Girdle';
-      subtype = c >= 2.0 ? 'Strong Girdle' : 'Weak Girdle';
+      subtype = c >= cfg.strongClusterC ? 'Strong Girdle (Heuristic)' : 'Weak Girdle (Heuristic)';
     }
 
     const isGirdle = category === 'Girdle';
@@ -541,6 +575,7 @@
     return {
       category,
       subtype,
+      isHeuristic: true,
       isDegenerate,
       suitableForTensor: true,
       suitableForFoldAnalysis: isGirdle && tensorRes.n >= 5,
@@ -559,6 +594,7 @@
   function computeFisherStats(vectors, axial = false) {
     const { valid: clean, dropped, invalidVectorCount } = sanitizeVectorBatch(vectors);
     if (clean.length === 0) return null;
+
     let aligned = clean.slice();
     if (axial) {
       const seedTensor = computeOrientationTensor(clean);
@@ -569,8 +605,11 @@
         axisRef = toLowerHemisphere(sum) || axisRef;
       }
     }
+
     const sum = aligned.reduce((a, v) => [a[0] + v[0], a[1] + v[1], a[2] + v[2]], [0, 0, 0]);
-    const R = Math.hypot(sum[0], sum[1], sum[2]), n = clean.length, rBar = R / n;
+    const R = Math.hypot(sum[0], sum[1], sum[2]);
+    const n = clean.length;
+    const rBar = R / n;
     const sphericalVariance = Number((1 - rBar).toFixed(4));
     const meanDir = toLowerHemisphere(sum);
 
@@ -591,8 +630,10 @@
     }
 
     return {
-      n, invalidVectorCount, droppedVectors: dropped,
-      metricType: axial ? 'Axial Mean (Hemispherically Aligned)' : 'Directional Fisher Mean',
+      n,
+      invalidVectorCount,
+      droppedVectors: dropped,
+      metricType: axial ? 'Axial Mean (Hemispherically Aligned)' : 'Directional Fisher Mean (Lower-Hemisphere Projected)',
       resultantLength: Number(R.toFixed(3)),
       rBar: Number(rBar.toFixed(4)),
       sphericalVariance,
@@ -609,236 +650,335 @@
     };
   }
 
-  function runBootstrap(recordsOrVectors, options = {}) {
-    const requestedIterations = Math.max(1000, Math.floor(Number(options.iterations) || 1000));
-    const axial = options.axial !== false;
-    const targetEigenvector = ['v1', 'v2', 'v3'].includes(options.targetEigenvector)
-      ? options.targetEigenvector
-      : (axial ? 'v3' : 'v1');
-    const seed = safeDeriveSeed(recordsOrVectors, options.seed);
-    const modePref = options.bootstrapMode || 'auto';
-    const clusterThreshold = options.clusterThreshold ?? 1.2;
-    const degeneracyThreshold = options.degeneracyThreshold ?? 0.05;
-    const minValidRatio = options.minBootstrapValidRatio ?? 0.5;
-    const includeUnreliable = Boolean(options.includeUnreliableBootstrap);
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return function () {
+      a |= 0;
+      a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
 
-    const isRecordArray = Array.isArray(recordsOrVectors) && recordsOrVectors[0] && 'vector' in recordsOrVectors[0];
-    const dropped = [], items = [];
-    (recordsOrVectors || []).forEach((entry, idx) => {
-      const nVec = tryNormVec(isRecordArray ? entry?.vector : entry);
-      if (!nVec) { dropped.push({ index: idx, reason: 'Invalid/zero vector' }); return; }
-      items.push({ station: isRecordArray ? entry.station || 'UNKNOWN' : `v_${idx}`, vector: nVec });
-    });
+  function runBootstrap(records, options = {}) {
+    const iterations = Math.max(20, Math.min(2000, Number(options.iterations) || 200));
+    const targetEigenvector = options.targetEigenvector || 'v3';
+    const mode = options.bootstrapMode === 'station' ? 'station_cluster' : 'record';
+    const minValidRatio = Number.isFinite(options.minBootstrapValidRatio) ? options.minBootstrapValidRatio : 0.6;
+    const rng = mulberry32(Number(options.seed) || 1);
 
-    if (items.length < 3) {
+    const validRecords = (records || []).filter((r) => isValidVector(r && r.vector));
+    if (validRecords.length < 5) {
       return {
-        metricDefinition: '95th-percentile angular deviation from reference eigenvector (not a frequentist CI)',
-        targetEigenvector, requestedIterations, evaluatedReplicates: 0, excludedReplicates: 0, seed, modeUsed: 'none',
-        status: 'insufficient_data', reliable: false, angularDeviationP95Deg: null, rmsDeg: null
+        status: 'skipped',
+        reliable: false,
+        modeUsed: mode,
+        uncertaintyScope: mode === 'station_cluster' ? 'station_cluster_dispersion' : 'record_dispersion',
+        metricLabel: 'Bootstrap Dispersion (Not a Parametric Confidence Interval)',
+        requestedIterations: iterations,
+        evaluatedReplicates: 0,
+        excludedReplicates: iterations,
+        angularDeviationP95Deg: null,
+        rmsDeg: null,
+        instabilityReason: 'Fewer than 5 valid records for bootstrap.'
       };
     }
 
-    const clustersMap = new Map();
-    for (const item of items) {
-      if (!clustersMap.has(item.station)) clustersMap.set(item.station, []);
-      clustersMap.get(item.station).push(item.vector);
+    const baseTensor = computeOrientationTensor(validRecords.map((r) => r.vector), options);
+    const baseVec = baseTensor?.eigenvectors?.[targetEigenvector];
+    if (!baseVec) {
+      return {
+        status: 'skipped',
+        reliable: false,
+        modeUsed: mode,
+        uncertaintyScope: mode === 'station_cluster' ? 'station_cluster_dispersion' : 'record_dispersion',
+        metricLabel: 'Bootstrap Dispersion (Not a Parametric Confidence Interval)',
+        requestedIterations: iterations,
+        evaluatedReplicates: 0,
+        excludedReplicates: iterations,
+        angularDeviationP95Deg: null,
+        rmsDeg: null,
+        instabilityReason: 'Reference eigenvector unavailable.'
+      };
     }
-    const clusters = Array.from(clustersMap.values());
-    const meanRecordsPerStation = items.length / clusters.length;
-    const useStation = clusters.length >= 3 && (modePref === 'station' || (modePref === 'auto' && meanRecordsPerStation > clusterThreshold));
 
-    const allVectors = items.map((x) => x.vector);
-    const baseTensor = computeOrientationTensor(allVectors, { degeneracyThreshold });
-    const refAxis = baseTensor.eigenvectors[targetEigenvector];
-    const baseUnstable =
-      targetEigenvector === 'v3' ? baseTensor.degeneracy.degenerateV3
-        : targetEigenvector === 'v1' ? baseTensor.degeneracy.degenerateV1
-          : baseTensor.degeneracy.degenerateV2;
+    const stations = Array.from(
+      validRecords.reduce((map, r) => {
+        const key = String(r.station || `row_${map.size}`);
+        if (!map.has(key)) map.set(key, []);
+        map.get(key).push(r);
+        return map;
+      }, new Map()).values()
+    );
 
-    const rng = createRng(seed);
     const angles = [];
-    let excludedReplicates = 0;
+    let excluded = 0;
 
-    for (let b = 0; b < requestedIterations; b++) {
+    for (let it = 0; it < iterations; it++) {
       const sample = [];
-      if (useStation) {
-        for (let c = 0; c < clusters.length; c++) {
-          const picked = clusters[Math.floor(rng() * clusters.length)];
-          for (const vec of picked) sample.push(vec);
+      if (mode === 'station_cluster' && stations.length >= 2) {
+        for (let s = 0; s < stations.length; s++) {
+          const group = stations[Math.floor(rng() * stations.length)];
+          for (const rec of group) sample.push(rec);
         }
       } else {
-        for (let k = 0; k < allVectors.length; k++) sample.push(allVectors[Math.floor(rng() * allVectors.length)]);
+        for (let k = 0; k < validRecords.length; k++) {
+          sample.push(validRecords[Math.floor(rng() * validRecords.length)]);
+        }
       }
-      const t = computeOrientationTensor(sample, { degeneracyThreshold });
-      const repDegenerate = !t || !t.eigenvectors || (
-        targetEigenvector === 'v3' ? t.degeneracy.degenerateV3
-          : targetEigenvector === 'v1' ? t.degeneracy.degenerateV1
-            : t.degeneracy.degenerateV2
-      );
-      if (repDegenerate) { excludedReplicates += 1; continue; }
-      const ang = angleBetweenDeg(refAxis, t.eigenvectors[targetEigenvector], true);
-      if (ang !== null) angles.push(ang);
+
+      const tRes = computeOrientationTensor(sample.map((r) => r.vector), options);
+      const vec = tRes?.eigenvectors?.[targetEigenvector];
+      if (!tRes || !vec || tRes.degeneracy?.isDegenerate) {
+        excluded++;
+        continue;
+      }
+      const ang = angleBetweenDeg(baseVec, vec, true);
+      if (ang !== null && Number.isFinite(ang)) angles.push(ang);
+      else excluded++;
     }
 
+    const validRatio = angles.length / iterations;
+    const reliable = angles.length >= 10 && validRatio >= minValidRatio;
     angles.sort((a, b) => a - b);
-    const evaluatedReplicates = angles.length;
-    const ratioOk = evaluatedReplicates >= Math.max(200, Math.floor(requestedIterations * minValidRatio));
-    const reliable = !baseUnstable && ratioOk && evaluatedReplicates > 0;
-    const rawP95 = evaluatedReplicates ? Number(angles[Math.min(evaluatedReplicates - 1, Math.floor(0.95 * evaluatedReplicates))].toFixed(1)) : null;
-    const rawRms = evaluatedReplicates ? Number(Math.sqrt(angles.reduce((a, x) => a + x * x, 0) / evaluatedReplicates).toFixed(1)) : null;
 
-    const out = {
-      metricDefinition: '95th-percentile angular deviation from reference eigenvector (not a frequentist CI)',
-      targetEigenvector, requestedIterations, evaluatedReplicates, excludedReplicates,
-      clusterCoverageRatio: Number((evaluatedReplicates / requestedIterations).toFixed(3)),
-      seed, modeUsed: useStation ? 'station_cluster' : 'record',
-      stationCount: clusters.length,
-      meanRecordsPerStation: Number(meanRecordsPerStation.toFixed(2)),
-      status: evaluatedReplicates > 0 ? 'completed' : 'insufficient_data',
+    const p95 = angles.length
+      ? Number(angles[Math.min(angles.length - 1, Math.floor(0.95 * (angles.length - 1)))].toFixed(1))
+      : null;
+    const rms = angles.length
+      ? Number(Math.sqrt(angles.reduce((s, x) => s + x * x, 0) / angles.length).toFixed(1))
+      : null;
+
+    return {
+      status: 'completed',
       reliable,
-      instabilityReason: reliable ? null
-        : baseUnstable ? `Base eigenvector ${targetEigenvector} is poorly separated (degenerate eigenvalues).`
-          : `Only ${evaluatedReplicates}/${requestedIterations} replicates remained non-degenerate (${excludedReplicates} excluded).`,
-      invalidVectorCount: dropped.length, droppedVectors: dropped,
-      angularDeviationP95Deg: reliable ? rawP95 : null,
-      rmsDeg: reliable ? rawRms : null
+      modeUsed: mode,
+      uncertaintyScope: mode === 'station_cluster' ? 'station_cluster_dispersion' : 'record_dispersion',
+      metricLabel: 'Bootstrap Dispersion (Not a Parametric Confidence Interval)',
+      targetEigenvector,
+      requestedIterations: iterations,
+      evaluatedReplicates: angles.length,
+      excludedReplicates: excluded,
+      stationCount: stations.length,
+      angularDeviationP95Deg: reliable || options.includeUnreliableBootstrap ? p95 : null,
+      rmsDeg: reliable || options.includeUnreliableBootstrap ? rms : null,
+      instabilityReason: reliable
+        ? null
+        : `Low valid replicate ratio (${angles.length}/${iterations}) or unstable eigenvectors.`
     };
-    if (!reliable && includeUnreliable && rawP95 !== null) {
-      out.diagnosticUnreliableDispersionDeg = rawP95;
-      out.diagnosticUnreliableRmsDeg = rawRms;
-    }
-    return out;
   }
 
-  function agreementRating(angleDeg) {
-    if (angleDeg === null || !Number.isFinite(angleDeg)) return 'No Evidence';
-    if (angleDeg <= 10) return 'Excellent';
-    if (angleDeg <= 20) return 'Good';
-    if (angleDeg <= 35) return 'Moderate';
-    return 'Poor';
+  function validateAndNormalizeRecords(rows, opts) {
+    const validationErrors = [];
+    const warnings = [];
+    const mismatchAudit = [];
+    const records = [];
+    let excludedSpatialCount = 0;
+
+    const approvedSet = new Set((opts.approvedMismatchLines || []).map(Number));
+    const stationMap = new Map();
+
+    for (const raw of rows) {
+      const line = raw._line || 0;
+      const station = String(raw.station || '').trim();
+      const structure = String(raw.structure || '').trim().toUpperCase();
+      const domain = String(raw.domain || 'DEFAULT').trim() || 'DEFAULT';
+      const lithology = String(raw.lithology || '').trim();
+      const younging = String(raw.younging || '').trim();
+      const meta = STRUCTURE_META[structure];
+
+      const strike = parseStrictNumber(raw.strike);
+      const dip = parseStrictNumber(raw.dip);
+      const lat = parseStrictNumber(raw.latitude);
+      const lon = parseStrictNumber(raw.longitude);
+
+      if (!station) validationErrors.push({ code: 'MISSING_STATION', line, message: `Line ${line}: Missing station ID.` });
+      if (!meta) validationErrors.push({ code: 'UNKNOWN_STRUCTURE', line, message: `Line ${line}: Unknown structure "${structure}".` });
+      if (!Number.isFinite(strike) || strike < 0 || strike > 360) {
+        validationErrors.push({ code: 'INVALID_STRIKE', line, message: `Line ${line}: Invalid strike/azimuth "${raw.strike}".` });
+      }
+      if (!Number.isFinite(dip) || dip < 0 || dip > 90) {
+        validationErrors.push({ code: 'INVALID_DIP', line, message: `Line ${line}: Invalid dip/plunge "${raw.dip}".` });
+      }
+
+      const spatialValid = Number.isFinite(lat) && Number.isFinite(lon) && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180;
+      if (!spatialValid) excludedSpatialCount++;
+
+      const rawGen = String(raw.generation || '').trim().toUpperCase();
+      const generation = ALLOWED_GENERATIONS.has(rawGen) ? rawGen : (meta ? meta.generation : 'F1');
+
+      const hasMismatch = Boolean(meta && meta.generation !== generation);
+      const mismatchApproved = !hasMismatch || approvedSet.has(line);
+      if (hasMismatch) {
+        const entry = {
+          code: 'GENERATION_STRUCTURE_MISMATCH',
+          line,
+          station,
+          structure,
+          expectedGeneration: meta.generation,
+          suppliedGeneration: generation,
+          approved: mismatchApproved
+        };
+        mismatchAudit.push(entry);
+        warnings.push({
+          code: 'GENERATION_STRUCTURE_MISMATCH',
+          line,
+          message: `Line ${line} (${station}): ${structure} expects ${meta.generation}, got ${generation}.`
+        });
+      }
+
+      if (!meta || !Number.isFinite(strike) || strike < 0 || strike > 360 || !Number.isFinite(dip) || dip < 0 || dip > 90) {
+        continue;
+      }
+
+      const vector = meta.convention === 'plane'
+        ? planePoleVector(strike, dip, opts.convention)
+        : trendPlungeToVector(strike, dip);
+      const projection = schmidtProject(vector);
+
+      const rec = {
+        line,
+        station,
+        latitude: spatialValid ? lat : null,
+        longitude: spatialValid ? lon : null,
+        spatialValid,
+        structure,
+        kind: meta.kind,
+        generation,
+        domain,
+        lithology,
+        younging,
+        strike: normalizeAngle360(strike),
+        dip,
+        vector,
+        projection,
+        hasMismatch,
+        mismatchApproved
+      };
+      records.push(rec);
+
+      if (!stationMap.has(station)) stationMap.set(station, []);
+      stationMap.get(station).push(rec);
+    }
+
+    const stationConflicts = [];
+    const stationNotices = [];
+    for (const [station, list] of stationMap.entries()) {
+      if (list.length < 2) continue;
+      const reasons = [];
+      const domains = new Set(list.map((r) => r.domain));
+      const liths = new Set(list.map((r) => r.lithology).filter(Boolean));
+      const validCoords = list.filter((r) => r.spatialValid);
+      if (domains.size > 1) reasons.push(`domain drift (${Array.from(domains).join(', ')})`);
+      if (liths.size > 1) reasons.push(`lithology drift (${Array.from(liths).join(', ')})`);
+      if (validCoords.length >= 2) {
+        const dLat = Math.abs(validCoords[0].latitude - validCoords[validCoords.length - 1].latitude);
+        const dLon = Math.abs(validCoords[0].longitude - validCoords[validCoords.length - 1].longitude);
+        if (dLat > 0.01 || dLon > 0.01) reasons.push('coordinate offset > 0.01 deg');
+      }
+      if (reasons.length > 0) stationConflicts.push({ station, count: list.length, reasons });
+      stationNotices.push({ station, count: list.length, hasConflict: reasons.length > 0 });
+    }
+
+    return { records, validationErrors, warnings, mismatchAudit, stationConflicts, stationNotices, excludedSpatialCount };
+  }
+
+  function agreementRating(deg) {
+    if (deg <= 15) return 'Excellent';
+    if (deg <= 30) return 'Good';
+    if (deg <= 50) return 'Moderate';
+    return 'Divergent';
   }
 
   function agreementWeight(rating) {
     if (rating === 'Excellent') return 1.0;
     if (rating === 'Good') return 0.75;
-    if (rating === 'Moderate') return 0.35;
-    return 0;
+    if (rating === 'Moderate') return 0.4;
+    return 0.0;
   }
 
-  function validateAndNormalizeRecords(rawRows, opts) {
-    const records = [], validationErrors = [], warnings = [], mismatchAudit = [], stationNotices = [], stationConflicts = [];
-    const stationRecords = new Map();
-    const approvedSet = new Set(opts.approvedMismatchLines);
-    let excludedSpatialCount = 0;
+  function normalizeOptions(options = {}) {
+    const o = options && typeof options === 'object' ? options : {};
+    return {
+      convention: o.convention === 'dipdir' ? 'dipdir' : 'rhr',
+      domainFilter: o.domainFilter ? String(o.domainFilter) : 'ALL',
+      requireMismatchApproval: o.requireMismatchApproval !== false,
+      approvedMismatchLines: Array.isArray(o.approvedMismatchLines) ? o.approvedMismatchLines : [],
+      maxCorrectableErrors: Number.isFinite(o.maxCorrectableErrors) ? o.maxCorrectableErrors : 3,
+      degeneracyThreshold: Number.isFinite(o.degeneracyThreshold) ? o.degeneracyThreshold : 0.05,
+      fabricThresholds: { ...DEFAULT_FABRIC_THRESHOLDS, ...(o.fabricThresholds || {}) },
+      bootstrapMode: o.bootstrapMode === 'station' ? 'station' : 'record',
+      bootstrapIterations: Number.isFinite(o.bootstrapIterations) ? o.bootstrapIterations : 200,
+      bootstrapSeed: o.bootstrapSeed,
+      clusterThreshold: Number.isFinite(o.clusterThreshold) ? o.clusterThreshold : 20,
+      minBootstrapValidRatio: Number.isFinite(o.minBootstrapValidRatio) ? o.minBootstrapValidRatio : 0.6,
+      includeUnreliableBootstrap: Boolean(o.includeUnreliableBootstrap),
+      freezeSnapshot: o.freezeSnapshot !== false
+    };
+  }
 
-    (rawRows || []).forEach((row, idx) => {
-      const line = Number.isFinite(Number(row?._line)) ? Number(row._line) : idx + 2;
-      const station = String(row?.station || '').trim();
-      const structRaw = String(row?.structure || '').trim().toUpperCase();
-      const strikeRaw = String(row?.strike ?? '').trim();
-      const dipRaw = String(row?.dip ?? '').trim();
-      const genRaw = String(row?.generation || '').trim().toUpperCase();
-
-      if (!station) { validationErrors.push({ line, code: 'MISSING_STATION', message: 'Missing Station.' }); return; }
-      if (!(structRaw in STRUCTURE_META)) { validationErrors.push({ line, code: 'UNKNOWN_STRUCTURE', message: `Unknown structure "${row?.structure || ''}".` }); return; }
-      if (strikeRaw === '' || !Number.isFinite(Number(strikeRaw)) || Number(strikeRaw) < 0 || Number(strikeRaw) > 360) {
-        validationErrors.push({ line, code: 'INVALID_STRIKE', message: `Invalid/blank strike "${row?.strike ?? ''}".` }); return;
-      }
-      if (dipRaw === '' || !Number.isFinite(Number(dipRaw)) || Number(dipRaw) < 0 || Number(dipRaw) > 90) {
-        validationErrors.push({ line, code: 'INVALID_DIP', message: `Invalid/blank dip "${row?.dip ?? ''}".` }); return;
-      }
-
-      const meta = STRUCTURE_META[structRaw];
-      if (genRaw && !ALLOWED_GENERATIONS.has(genRaw)) {
-        validationErrors.push({ line, code: 'INVALID_GENERATION', message: `Unrecognized generation "${genRaw}" (allowed: F1, F2, F3, S3).` });
-        return;
-      }
-
-      const generation = genRaw || meta.defaultPhase;
-      let hasMismatch = false, mismatchApproved = true;
-      if (genRaw && genRaw !== meta.defaultPhase) {
-        hasMismatch = true;
-        mismatchApproved = approvedSet.has(line);
-        const msg = `Line ${line} (Station ${station}): ${structRaw} expects ${meta.defaultPhase}, recorded ${genRaw} (${mismatchApproved ? 'approved' : 'pending approval'}).`;
-        if (opts.mismatchPolicy === 'reject') { validationErrors.push({ line, code: 'GENERATION_STRUCTURE_MISMATCH', message: msg }); return; }
-        warnings.push({ line, station, code: 'GENERATION_STRUCTURE_MISMATCH', approved: mismatchApproved, message: msg });
-        mismatchAudit.push({ line, station, structure: structRaw, expectedPhase: meta.defaultPhase, recordedGeneration: genRaw, approved: mismatchApproved });
-      }
-
-      const latRaw = String(row?.latitude ?? '').trim(), lonRaw = String(row?.longitude ?? '').trim();
-      const lat = latRaw === '' ? NaN : Number(latRaw), lon = lonRaw === '' ? NaN : Number(lonRaw);
-      const spatialValid = Number.isFinite(lat) && Number.isFinite(lon) && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180;
-      if (!spatialValid) {
-        excludedSpatialCount += 1;
-        warnings.push({ line, station, code: 'EXCLUDED_FROM_MAP', message: `Station "${station}" excluded from spatial map due to invalid/missing WGS84 coordinates.` });
-      }
-
-      const strike = Number(strikeRaw), dip = Number(dipRaw);
-      const domain = String(row?.domain || 'UNASSIGNED').trim() || 'UNASSIGNED';
-      const lithology = String(row?.lithology || 'UNSPECIFIED').trim() || 'UNSPECIFIED';
-      const younging = String(row?.younging || '').trim();
-      const vector = meta.kind === 'plane' ? planePoleVector(strike, dip, opts.convention) : trendPlungeToVector(strike, dip);
-      if (!vector) { validationErrors.push({ line, code: 'INVALID_VECTOR', message: `Zero/degenerate vector at station "${station}".` }); return; }
-
-      const rec = {
-        id: `rec_${line}_${idx}`, line, station,
-        latitude: spatialValid ? lat : null, longitude: spatialValid ? lon : null, spatialValid,
-        structure: structRaw, kind: meta.kind, phase: generation, expectedPhase: meta.defaultPhase,
-        hasMismatch, mismatchApproved, axial: meta.axial, generation, strike, dip, domain, lithology, younging,
-        vector, projection: schmidtProject(vector)
-      };
-      records.push(rec);
-
-      if (!stationRecords.has(station)) {
-        stationRecords.set(station, [rec]);
-      } else {
-        const list = stationRecords.get(station), anchor = list[0], reasons = [];
-        if (anchor.domain !== domain) reasons.push(`Domain mismatch ("${anchor.domain}" vs "${domain}")`);
-        if (anchor.lithology !== lithology && lithology !== 'UNSPECIFIED' && anchor.lithology !== 'UNSPECIFIED') reasons.push(`Lithology mismatch ("${anchor.lithology}" vs "${lithology}")`);
-        if (anchor.spatialValid && spatialValid) {
-          const dist = haversineMeters(anchor.latitude, anchor.longitude, lat, lon);
-          if (dist > opts.driftToleranceMeters) reasons.push(`Coordinate drift ${Math.round(dist)} m (> ${opts.driftToleranceMeters} m)`);
-        }
-        if (reasons.length > 0) stationConflicts.push({ station, anchorLine: anchor.line, conflictLine: line, reasons });
-        list.push(rec);
-      }
-    });
-
-    for (const [station, list] of stationRecords.entries()) {
-      const structs = Array.from(new Set(list.map((r) => r.structure)));
-      const gens = Array.from(new Set(list.map((r) => r.generation)));
-      if (structs.length > 1 || gens.length > 1) {
-        stationNotices.push({ station, recordCount: list.length, structures: structs, generations: gens, message: `Station "${station}" has ${list.length} records across ${structs.join(', ')} (${gens.join(', ')}).` });
-      }
+  function safeDeriveSeed(input, explicitSeed) {
+    if (typeof explicitSeed === 'number' && Number.isFinite(explicitSeed)) return explicitSeed >>> 0;
+    const text = typeof input === 'string' ? input : JSON.stringify(input || '');
+    let h = 2166136261;
+    for (let i = 0; i < Math.min(text.length, 4096); i++) {
+      h ^= text.charCodeAt(i);
+      h = Math.imul(h, 16777619);
     }
-
-    return { records, validationErrors, warnings, mismatchAudit, stationNotices, stationConflicts, excludedSpatialCount };
+    return h >>> 0;
   }
 
   function runAnalysis(input, options = {}) {
     const stageLog = [];
-    const recordStage = (name, status, summary, detail = null) => stageLog.push({ stage: stageLog.length + 1, name, status, summary, detail });
-    let opts, seed;
+    const recordStage = (name, status, summary, detail = null) => {
+      stageLog.push({ stage: stageLog.length + 1, name, status, summary, detail });
+    };
 
+    let opts, seed;
     try {
       opts = normalizeOptions(options);
       seed = safeDeriveSeed(input, opts.bootstrapSeed);
     } catch (err) {
       recordStage('Import', 'failed', err.message);
       for (let i = 1; i < PIPELINE_STAGES.length; i++) recordStage(PIPELINE_STAGES[i], 'skipped', 'Halted before import.');
-      return deepFreezeSafe({ engineVersion: ENGINE_VERSION, halted: true, haltReason: err.message, pipelineCounts: { passed: 0, warned: 0, skipped: PIPELINE_STAGES.length - 1, blocked: 0, failed: 1 }, stageLog });
+      const haltedSnap = {
+        engineVersion: ENGINE_VERSION,
+        halted: true,
+        haltReason: err.message,
+        pipelineCounts: { passed: 0, warned: 0, skipped: PIPELINE_STAGES.length - 1, blocked: 0, failed: 1 },
+        stageLog
+      };
+      haltedSnap.findingsReport = buildFindingsReport(haltedSnap);
+      return deepFreezeSafe(haltedSnap);
     }
 
     const finalize = (payload) => {
-      const pipelineCounts = stageLog.reduce((acc, s) => { acc[s.status] = (acc[s.status] || 0) + 1; return acc; }, { passed: 0, warned: 0, skipped: 0, blocked: 0, failed: 0 });
-      const snap = { engineVersion: ENGINE_VERSION, generatedAt: new Date().toISOString(), projection: 'schmidt_equal_area', options: opts, pipelineCounts, stageLog, ...payload };
+      const pipelineCounts = stageLog.reduce((acc, s) => {
+        acc[s.status] = (acc[s.status] || 0) + 1;
+        return acc;
+      }, { passed: 0, warned: 0, skipped: 0, blocked: 0, failed: 0 });
+      const snap = {
+        engineVersion: ENGINE_VERSION,
+        generatedAt: new Date().toISOString(),
+        projection: 'schmidt_equal_area',
+        options: opts,
+        pipelineCounts,
+        stageLog,
+        ...payload
+      };
       snap.findingsReport = buildFindingsReport(snap);
       return opts.freezeSnapshot ? deepFreezeSafe(snap) : snap;
     };
 
     let parsed;
     try {
-      parsed = typeof input === 'string' ? parseCsvRFC4180(input) : Array.isArray(input) ? normalizeObjectRows(input) : (() => { throw new Error('Expected CSV string or object array.'); })();
+      parsed = typeof input === 'string'
+        ? parseCsvRFC4180(input)
+        : Array.isArray(input)
+          ? normalizeObjectRows(input)
+          : (() => { throw new Error('Expected CSV string or object array.'); })();
+
       if (parsed.errors.length > 0) {
         recordStage('Import', 'failed', parsed.errors[0].message, parsed.errors);
         for (let i = 1; i < PIPELINE_STAGES.length; i++) recordStage(PIPELINE_STAGES[i], 'skipped', 'Halted due to import error.');
@@ -858,7 +998,18 @@
       if (errCount > opts.maxCorrectableErrors || validated.records.length === 0) {
         recordStage('Validation', 'failed', `Halted: ${errCount} error(s) (limit ${opts.maxCorrectableErrors}), ${validated.records.length} valid.`, validated.validationErrors);
         for (let i = 2; i < PIPELINE_STAGES.length; i++) recordStage(PIPELINE_STAGES[i], 'skipped', 'Halted due to validation threshold.');
-        return finalize({ halted: true, haltReason: 'Validation threshold exceeded or zero valid records.', parsedHeaders: parsed.headers, validationErrors: validated.validationErrors, warnings: [...parsed.warnings, ...validated.warnings], mismatchAudit: validated.mismatchAudit, stationNotices: validated.stationNotices, stationConflicts: validated.stationConflicts, excludedSpatialCount: validated.excludedSpatialCount, records: validated.records });
+        return finalize({
+          halted: true,
+          haltReason: 'Validation threshold exceeded or zero valid records.',
+          parsedHeaders: parsed.headers,
+          validationErrors: validated.validationErrors,
+          warnings: [...parsed.warnings, ...validated.warnings],
+          mismatchAudit: validated.mismatchAudit,
+          stationNotices: validated.stationNotices,
+          stationConflicts: validated.stationConflicts,
+          excludedSpatialCount: validated.excludedSpatialCount,
+          records: validated.records
+        });
       }
       recordStage('Validation', errCount > 0 || validated.warnings.length > 0 || validated.stationConflicts.length > 0 ? 'warned' : 'passed', `${validated.records.length} valid records, ${errCount} error(s), ${validated.mismatchAudit.length} mismatch(es).`);
     } catch (err) {
@@ -869,14 +1020,27 @@
 
     const domains = Array.from(new Set(validated.records.map((r) => r.domain)));
     const unknownDomain = opts.domainFilter !== 'ALL' && !domains.includes(opts.domainFilter);
-    const effectiveRecords = unknownDomain ? [] : opts.domainFilter === 'ALL' ? validated.records : validated.records.filter((r) => r.domain === opts.domainFilter);
-    const domainSelectionError = unknownDomain ? { code: 'UNKNOWN_DOMAIN', requestedDomain: opts.domainFilter, availableDomains: domains, message: `Domain "${opts.domainFilter}" not found. Select a valid domain or ALL.` } : null;
+    const effectiveRecords = unknownDomain
+      ? []
+      : opts.domainFilter === 'ALL'
+        ? validated.records
+        : validated.records.filter((r) => r.domain === opts.domainFilter);
+
+    const domainSelectionError = unknownDomain
+      ? { code: 'UNKNOWN_DOMAIN', requestedDomain: opts.domainFilter, availableDomains: domains, message: `Domain "${opts.domainFilter}" not found. Select a valid domain or ALL.` }
+      : null;
 
     recordStage('Geometry Routing', unknownDomain ? 'blocked' : effectiveRecords.length > 0 ? 'passed' : 'warned', unknownDomain ? 'Blocked: 0 records for requested domain.' : `Routed ${effectiveRecords.length} records.`);
     recordStage('Domain Partitioning', unknownDomain ? 'blocked' : 'passed', unknownDomain ? domainSelectionError.message : `Active domain: ${opts.domainFilter} (${domains.length} available).`);
 
-    const unapprovedAll = validated.records.filter((r) => r.hasMismatch && !r.mismatchApproved);
-    const approvalGate = { required: opts.requireMismatchApproval, unapprovedLines: unapprovedAll.map((r) => r.line), blocked: opts.requireMismatchApproval && unapprovedAll.length > 0 };
+    // Scope approvalGate strictly to active selection (including S3)
+    const unapprovedScoped = effectiveRecords.filter((r) => r.hasMismatch && !r.mismatchApproved);
+    const approvalGate = {
+      scope: unknownDomain ? 'blocked' : opts.domainFilter,
+      required: opts.requireMismatchApproval,
+      unapprovedLines: unapprovedScoped.map((r) => r.line),
+      blocked: !unknownDomain && opts.requireMismatchApproval && unapprovedScoped.length > 0
+    };
 
     const phases = {};
     let anyTensor = false, anyBeta = false, anyBootstrap = false, anyFoldComp = false, anyLineationComp = false, anyPhaseBlocked = false, anyReliableBootstrap = false;
@@ -893,8 +1057,10 @@
       const axes = phaseRows.filter((r) => r.kind === 'fold_axis');
       const lineations = phaseRows.filter((r) => r.kind === 'lineation');
 
-      const tensor = planes.length >= 3 ? computeOrientationTensor(planes.map((p) => p.vector), { degeneracyThreshold: opts.degeneracyThreshold }) : null;
-      const fabric = classifyFabric(tensor);
+      const tensor = planes.length >= 3
+        ? computeOrientationTensor(planes.map((p) => p.vector), { degeneracyThreshold: opts.degeneracyThreshold, fabricThresholds: opts.fabricThresholds })
+        : null;
+      const fabric = classifyFabric(tensor, opts.fabricThresholds);
       if (tensor && tensor.n >= 3) anyTensor = true;
 
       let betaAxis = { status: 'Not Calculated', reportingTier, reason: fabric.reason };
@@ -904,9 +1070,15 @@
         betaAxis = { status: 'Calculated', reportingTier, ...vectorToTrendPlunge(betaVec), vector: betaVec };
         bootstrap = {
           ...runBootstrap(planes, {
-            iterations: opts.bootstrapIterations, axial: true, targetEigenvector: 'v3', seed: seed + phaseKey.charCodeAt(1),
-            bootstrapMode: opts.bootstrapMode, clusterThreshold: opts.clusterThreshold,
-            degeneracyThreshold: opts.degeneracyThreshold, minBootstrapValidRatio: opts.minBootstrapValidRatio,
+            iterations: opts.bootstrapIterations,
+            axial: true,
+            targetEigenvector: 'v3',
+            seed: seed + phaseKey.charCodeAt(1),
+            bootstrapMode: opts.bootstrapMode,
+            clusterThreshold: opts.clusterThreshold,
+            degeneracyThreshold: opts.degeneracyThreshold,
+            fabricThresholds: opts.fabricThresholds,
+            minBootstrapValidRatio: opts.minBootstrapValidRatio,
             includeUnreliableBootstrap: opts.includeUnreliableBootstrap
           }),
           reportingTier
@@ -943,13 +1115,16 @@
 
       const isCorroborated = !phaseBlocked && betaAxis.status === 'Calculated' && (foldRating === 'Excellent' || foldRating === 'Good');
       phases[phaseKey] = {
-        phase: phaseKey, spec, reportingTier,
+        phase: phaseKey,
+        spec,
+        reportingTier,
         polyphaseContext: spec.refoldingNote,
         counts: { total: phaseRows.length, planes: planes.length, foldAxes: axes.length, lineations: lineations.length },
         approval: { required: opts.requireMismatchApproval, unapprovedLines: unapprovedRows.map((r) => r.line), status: phaseBlocked ? 'pending_mismatch_approval' : 'approved_or_clean' },
         tensor: tensor ? { ...tensor, reportingTier } : null,
         fabric: { ...fabric, reportingTier },
-        betaAxis, bootstrap,
+        betaAxis,
+        bootstrap,
         fisher: { planes: fisherPlanes, foldAxes: fisherAxes, lineations: fisherLines },
         comparison: { reportingTier, measuredFoldAxis: fisherAxes?.meanOrientation || null, foldAxisDiffDeg: foldDiff, foldAxisRating: foldRating, measuredLineation: fisherLines?.meanOrientation || null, lineationDiffDeg: lineDiff, lineationRating: lineRating },
         interpretationStatus: phaseBlocked
@@ -966,14 +1141,22 @@
     }
 
     const s3Rows = effectiveRecords.filter((r) => r.generation === 'S3');
-    const s3Summary = { count: s3Rows.length, fisher: s3Rows.length ? computeFisherStats(s3Rows.map((r) => r.vector), true) : null, note: 'S3 isolated as later planar fabric; never merged into F1-F3.' };
+    const s3Unapproved = s3Rows.filter((r) => r.hasMismatch && !r.mismatchApproved);
+    const s3Blocked = opts.requireMismatchApproval && s3Unapproved.length > 0;
+    const s3Summary = {
+      count: s3Rows.length,
+      reportingTier: s3Blocked ? 'provisional_pending_approval' : 'approved',
+      unapprovedLines: s3Unapproved.map((r) => r.line),
+      fisher: s3Rows.length ? computeFisherStats(s3Rows.map((r) => r.vector), true) : null,
+      note: 'S3 isolated as later planar fabric; never merged into F1-F3.'
+    };
 
     recordStage('Phase Partitioning', unknownDomain ? 'blocked' : effectiveRecords.length ? 'passed' : 'skipped', 'Partitioned by allowed Generation.');
     recordStage('Tensor Analysis', anyTensor ? 'passed' : 'skipped', anyTensor ? 'Tensors computed.' : 'No phase met N >= 3.');
     recordStage('Eigenvalue Analysis', anyTensor ? 'passed' : 'skipped', anyTensor ? 'Jacobi eigendecomposition done.' : 'Skipped.');
     recordStage('Woodcock Analysis', anyTensor ? 'passed' : 'skipped', anyTensor ? 'Woodcock K/C done.' : 'Skipped.');
-    recordStage('Fabric Classification', anyTensor ? 'passed' : 'skipped', anyTensor ? 'Fabrics classified.' : 'Skipped.');
-    recordStage('Suitability Filter', approvalGate.blocked ? 'blocked' : anyBeta ? 'passed' : 'warned', approvalGate.blocked ? 'Unapproved mismatch(es) flagged across dataset.' : anyBeta ? 'Suitability passed.' : 'No phase eligible for beta axis.');
+    recordStage('Fabric Classification', anyTensor ? 'passed' : 'skipped', anyTensor ? 'Fabrics classified (heuristic).' : 'Skipped.');
+    recordStage('Suitability Filter', approvalGate.blocked ? 'blocked' : anyBeta ? 'passed' : 'warned', approvalGate.blocked ? 'Unapproved mismatch(es) in active scope.' : anyBeta ? 'Suitability passed.' : 'No phase eligible for beta axis.');
     recordStage('Processor Selection', 'passed', `bootstrap=${opts.bootstrapMode}, freeze=${opts.freezeSnapshot}.`);
     recordStage('Beta-axis Calculation', anyBeta ? 'passed' : 'skipped', anyBeta ? 'Beta axes computed.' : 'Suppressed.');
     recordStage('Bootstrap', anyBootstrap ? 'passed' : 'skipped', anyBootstrap ? 'Bootstrap complete.' : 'No eligible phase.');
@@ -983,6 +1166,7 @@
     recordStage('Evidence Matrix', unknownDomain ? 'blocked' : 'passed', 'Matrix assembled.');
 
     const activeStations = new Set(effectiveRecords.map((r) => r.station)).size;
+    const activeDomains = Array.from(new Set(effectiveRecords.map((r) => r.domain)));
     const activeConflicts = validated.stationConflicts.filter((c) => effectiveRecords.some((r) => r.station === c.station));
     const activeExcluded = effectiveRecords.filter((r) => !r.spatialValid).length;
     const activeMismatches = effectiveRecords.filter((r) => r.hasMismatch);
@@ -994,15 +1178,19 @@
       : 0;
     const uncertaintyFactor = anyReliableBootstrap ? 10 : 0;
     const samplingFactor = Math.min(20, (activeStations / 15) * 20);
-    const domainFactor = !unknownDomain && domains.length >= 2 ? 15 : 0;
+    // Domain coverage reflects active analysis scope (not external domains in single-domain runs)
+    const domainFactor = !unknownDomain && activeDomains.length >= 2 ? 15 : 0;
     const agreementFactor = bestApprovedFoldWeight * 18 + bestApprovedLineWeight * 12;
-    const penalty = Math.min(45, activeConflicts.length * 5 + activeExcluded * 2 + activeUnapproved * 6 + (activeMismatches.length - activeUnapproved) * 2);
+    // Spatial coordinate exclusions are reported separately and do not penalize structural quality
+    const penalty = Math.min(45, activeConflicts.length * 5 + activeUnapproved * 6 + (activeMismatches.length - activeUnapproved) * 2);
     const score = unknownDomain ? 0 : Number(Math.max(0, Math.min(MAX_QUALITY_SCORE, tensorFactor + uncertaintyFactor + samplingFactor + domainFactor + agreementFactor - penalty)).toFixed(1));
 
     const qualityAssessment = {
       metricLabel: 'Analytical Quality Score (Non-Probabilistic Heuristic; Not a Confidence Interval)',
       scope: unknownDomain ? 'blocked' : opts.domainFilter,
-      score, maxAllowed: MAX_QUALITY_SCORE,
+      score,
+      maxAllowed: MAX_QUALITY_SCORE,
+      spatialExclusionNotice: `${activeExcluded} active record(s) excluded from spatial map (reported separately from structural quality).`,
       factors: {
         tensorStability: Number(tensorFactor.toFixed(1)),
         bootstrapReliability: Number(uncertaintyFactor.toFixed(1)),
@@ -1016,15 +1204,15 @@
 
     const recommendations = [];
     if (unknownDomain) recommendations.push(`Select one of the available domains (${domains.join(', ') || 'none'}) or ALL.`);
-    if (approvalGate.blocked) recommendations.push(`Approve or correct mismatch line(s): ${approvalGate.unapprovedLines.join(', ')}.`);
+    if (approvalGate.blocked) recommendations.push(`Approve or correct mismatch line(s) in active scope: ${approvalGate.unapprovedLines.join(', ')}.`);
     if (!effectiveRecords.some((r) => r.kind === 'lineation')) recommendations.push('Measure lineations (L1-L3).');
     if (!effectiveRecords.some((r) => r.kind === 'fold_axis')) recommendations.push('Measure hinge orientations (FA1-FA3).');
     recordStage('Recommendations Engine', 'passed', `${recommendations.length} recommendation(s).`);
 
     const limitations = [];
     if (unknownDomain) limitations.push('Requested domain not found; analysis blocked.');
-    if (approvalGate.blocked) limitations.push('Report-grade conclusions withheld due to unapproved mismatches.');
-    if (activeExcluded > 0) limitations.push(`${activeExcluded} selected record(s) excluded from spatial map.`);
+    if (approvalGate.blocked) limitations.push('Report-grade conclusions withheld due to unapproved mismatches in active scope.');
+    if (activeExcluded > 0) limitations.push(`${activeExcluded} selected record(s) excluded from spatial map (separate from structural quality score).`);
     if (activeConflicts.length > 0) limitations.push(`${activeConflicts.length} station conflict(s) in active selection.`);
     recordStage('Limitations Engine', limitations.length ? 'warned' : 'passed', `${limitations.length} limitation(s).`);
 
@@ -1043,6 +1231,7 @@
       domainSelectionError,
       activeDomain: unknownDomain ? null : opts.domainFilter,
       availableDomains: domains,
+      activeDomains,
       approvalGate,
       parsedHeaders: parsed.headers,
       validationErrors: validated.validationErrors,
@@ -1128,6 +1317,7 @@
         bootstrap: boot ? {
           reliable: boot.reliable,
           modeUsed: boot.modeUsed,
+          uncertaintyScope: boot.uncertaintyScope,
           evaluatedReplicates: boot.evaluatedReplicates,
           excludedReplicates: boot.excludedReplicates,
           angularDeviationP95Deg: boot.angularDeviationP95Deg,
@@ -1150,7 +1340,7 @@
           findings.push(`${key} [PROVISIONAL — APPROVAL PENDING]: ${p.counts.total} record(s) include unapproved mismatch line(s) ${p.approval.unapprovedLines.join(', ')}; excluded from formal conclusions.`);
         } else if (p.betaAxis && p.betaAxis.status === 'Calculated') {
           const bootText = boot && boot.reliable && boot.angularDeviationP95Deg != null
-            ? `bootstrap P95 ${boot.angularDeviationP95Deg}° (${boot.modeUsed}, ${boot.evaluatedReplicates}/${boot.requestedIterations} valid)`
+            ? `bootstrap dispersion P95 ${boot.angularDeviationP95Deg}° (${boot.modeUsed}, ${boot.evaluatedReplicates}/${boot.requestedIterations} valid)`
             : 'bootstrap dispersion withheld/unreliable';
           const hingeText = comp.foldAxisDiffDeg != null
             ? `vs. measured FA ${comp.measuredFoldAxis} (Δ ${comp.foldAxisDiffDeg}°, ${comp.foldAxisRating})`
@@ -1166,21 +1356,29 @@
       const s3Fisher = snapshot.s3Summary.fisher;
       generationSummaries.push({
         generation: 'S3',
-        reportingTier: snapshot.approvalGate && snapshot.approvalGate.blocked ? 'provisional_pending_approval' : 'approved',
+        reportingTier: snapshot.s3Summary.reportingTier || 'approved',
         polyphaseContext: snapshot.s3Summary.note,
         counts: { total: snapshot.s3Summary.count, planes: snapshot.s3Summary.count, foldAxes: 0, lineations: 0 },
         fabricCategory: 'Later Planar Fabric (Isolated)',
         fabricSubtype: 'Post-F3 / Cleavage-Crenulation Plane',
-        woodcock: null, eigenvalues: null, degeneracy: null,
+        woodcock: null,
+        eigenvalues: null,
+        degeneracy: null,
         poleMaximaOrMean: s3Fisher ? s3Fisher.meanOrientation : null,
         planeRBar: s3Fisher ? s3Fisher.rBar : null,
-        betaAxis: 'Not Applicable (S3)', betaVector: null, bootstrap: null,
-        measuredFoldAxis: null, foldAxisDiffDeg: null, foldAxisRating: 'No Evidence',
-        measuredLineation: null, lineationDiffDeg: null, lineationRating: 'No Evidence',
+        betaAxis: 'Not Applicable (S3)',
+        betaVector: null,
+        bootstrap: null,
+        measuredFoldAxis: null,
+        foldAxisDiffDeg: null,
+        foldAxisRating: 'No Evidence',
+        measuredLineation: null,
+        lineationDiffDeg: null,
+        lineationRating: 'No Evidence',
         interpretationStatus: 'isolated_fabric',
         interpretation: snapshot.s3Summary.note
       });
-      findings.push(`S3: ${snapshot.s3Summary.count} planar record(s) isolated from F1–F3; mean pole ${s3Fisher ? s3Fisher.meanOrientation : 'n/a'}.`);
+      findings.push(`S3 [${snapshot.s3Summary.reportingTier || 'approved'}]: ${snapshot.s3Summary.count} planar record(s) isolated from F1–F3; mean pole ${s3Fisher ? s3Fisher.meanOrientation : 'n/a'}.`);
     }
 
     const approvedBetas = generationSummaries.filter((g) => g.reportingTier === 'approved' && Array.isArray(g.betaVector));
@@ -1218,16 +1416,19 @@
     const uniqueRecommendations = Array.from(new Set(recommendations));
     const mdLines = [
       `# Structural Analysis Findings Report (v${snapshot.engineVersion})`,
-      `- Active Domain: **${snapshot.activeDomain || 'Blocked'}** | Quality Score (Non-Probabilistic, Cap 95): **${snapshot.qualityAssessment?.score ?? 'N/A'}%**`,
+      `- Active Domain: **${snapshot.activeDomain || 'Blocked'}** | Quality Score (Heuristic, Cap 95): **${snapshot.qualityAssessment?.score ?? 'N/A'}%**`,
       `- Interference Assessment: **${interferenceAssessment.pattern}** (${interferenceAssessment.basis})`,
       '',
       '## Key Findings',
       ...(findings.length ? findings.map((f) => `- ${f}`) : ['- No active generation findings.']),
       '',
       '## Generation Summary',
-      '| Gen | Tier | Fabric | Beta Axis | Pole Mean | FA Diff | Bootstrap P95 |',
+      '| Gen | Tier | Fabric | Beta Axis | Pole Mean | FA Diff | Bootstrap P95 (Dispersion) |',
       '| --- | --- | --- | --- | --- | --- | --- |',
-      ...generationSummaries.map((g) => `| ${g.generation} | ${g.reportingTier} | ${g.fabricSubtype} | ${g.betaAxis} | ${g.poleMaximaOrMean || '—'} | ${g.foldAxisDiffDeg != null ? `${g.foldAxisDiffDeg}° (${g.foldAxisRating})` : '—'} | ${g.bootstrap && g.bootstrap.angularDeviationP95Deg != null ? `${g.bootstrap.angularDeviationP95Deg}°` : '—'} |`),
+      ...generationSummaries.map(
+        (g) =>
+          `| ${g.generation} | ${g.reportingTier} | ${g.fabricSubtype} | ${g.betaAxis} | ${g.poleMaximaOrMean || '—'} | ${g.foldAxisDiffDeg != null ? `${g.foldAxisDiffDeg}° (${g.foldAxisRating})` : '—'} | ${g.bootstrap && g.bootstrap.angularDeviationP95Deg != null ? `${g.bootstrap.angularDeviationP95Deg}°` : '—'} |`
+      ),
       '',
       '## Limitations',
       ...(uniqueLimitations.length ? uniqueLimitations.map((l) => `- ${l}`) : ['- None flagged.']),
@@ -1250,10 +1451,28 @@
   }
 
   return {
-    ENGINE_VERSION, PIPELINE_STAGES, PHASE_MAP, STRUCTURE_META, ALLOWED_GENERATIONS,
-    parseCsvRFC4180, normalizeObjectRows, validateAndNormalizeRecords, schmidtProject,
-    planePoleVector, trendPlungeToVector, vectorToTrendPlunge, angleBetweenDeg,
-    jacobiEigen3x3, computeOrientationTensor, classifyFabric, computeFisherStats, runBootstrap,
-    buildFindingsReport, runAnalysis, deepFreezeSafe
+    ENGINE_VERSION,
+    PIPELINE_STAGES,
+    PHASE_MAP: deepFreezeSafe({ ...PHASE_MAP }),
+    STRUCTURE_META: deepFreezeSafe({ ...STRUCTURE_META }),
+    ALLOWED_GENERATIONS,
+    DEFAULT_FABRIC_THRESHOLDS: deepFreezeSafe({ ...DEFAULT_FABRIC_THRESHOLDS }),
+    getAllowedGenerations: () => Array.from(ALLOWED_GENERATIONS),
+    parseCsvRFC4180,
+    normalizeObjectRows,
+    validateAndNormalizeRecords,
+    schmidtProject,
+    planePoleVector,
+    trendPlungeToVector,
+    vectorToTrendPlunge,
+    angleBetweenDeg,
+    jacobiEigen3x3,
+    computeOrientationTensor,
+    classifyFabric,
+    computeFisherStats,
+    runBootstrap,
+    buildFindingsReport,
+    runAnalysis,
+    deepFreezeSafe
   };
 });
