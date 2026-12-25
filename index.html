@@ -18,10 +18,11 @@
       --muted: #475569; --border: #cbd5e1; --accent: #0284c7; --ok: #15803d;
       --warn: #a16207; --bad: #b91c1c; --block: #c2410c;
     }
-    * { box-sizing: border-box; }
+    *, *::before, *::after { box-sizing: border-box; }
     body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
     header { position: sticky; top: 0; z-index: 20; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; padding: 14px 20px; background: var(--panel); border-bottom: 1px solid var(--border); }
     h1 { margin: 0; font-size: 1.15rem; }
+    h3 { margin: 0 0 8px; font-size: 0.95rem; }
     .sub { color: var(--muted); font-size: 0.85rem; }
     main { max-width: 1280px; margin: 0 auto; padding: 20px; display: grid; gap: 16px; }
     .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; }
@@ -46,6 +47,7 @@
     th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
     .list { margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: 0.88rem; }
     .banner { padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel-2); margin-bottom: 10px; font-size: 0.88rem; }
+    .toast { font-size: 0.82rem; color: var(--ok); }
     @media print { header, .no-print { display: none !important; } body { background: #fff; color: #000; } .card { border-color: #999; } }
   </style>
 </head>
@@ -56,7 +58,10 @@
       <div class="sub">Offline Structural Geology Analysis Suite (GitHub Pages Review Build)</div>
     </div>
     <div class="controls no-print">
+      <span class="toast" id="toast-msg" aria-live="polite"></span>
       <button type="button" id="btn-theme">Toggle Theme</button>
+      <button type="button" id="btn-copy-md">Copy Report (MD)</button>
+      <button type="button" id="btn-export-md">Export MD</button>
       <button type="button" id="btn-export-json">Export JSON</button>
       <button type="button" id="btn-print">Print / PDF</button>
     </div>
@@ -80,6 +85,15 @@
         <label>Domain:
           <select id="sel-domain"><option value="ALL">ALL</option></select>
         </label>
+        <label>Generation View:
+          <select id="sel-generation">
+            <option value="ALL" selected>ALL</option>
+            <option value="F1">F1</option>
+            <option value="F2">F2</option>
+            <option value="F3">F3</option>
+            <option value="S3">S3</option>
+          </select>
+        </label>
         <label>Approved Mismatch Lines:
           <input type="text" id="inp-approved-lines" placeholder="e.g. 7, 12" size="12" />
         </label>
@@ -92,6 +106,29 @@
       <h2>Pipeline &amp; Quality Summary</h2>
       <div id="status-banners"></div>
       <div class="kpis" id="kpi-grid"></div>
+    </section>
+
+    <section class="card">
+      <h2>Geological Findings &amp; Interference Report</h2>
+      <div id="report-meta" class="banner"></div>
+      <div class="grid-2">
+        <div>
+          <h3>Key Findings &amp; Fold Superposition</h3>
+          <ul class="list" id="findings-list"></ul>
+        </div>
+        <div>
+          <h3>Generation-Wise Statistics</h3>
+          <table>
+            <thead>
+              <tr>
+                <th>Gen</th><th>Tier</th><th>Fabric</th><th>β-Axis</th>
+                <th>Pole Mean</th><th>K / C</th><th>FA Δ</th><th>P95</th>
+              </tr>
+            </thead>
+            <tbody id="gen-report-tbody"></tbody>
+          </table>
+        </div>
+      </div>
     </section>
 
     <section class="grid-2">
@@ -152,15 +189,19 @@
       ].join('\n');
 
       const el = (id) => document.getElementById(id);
-      const clearAndAppend = (parent, nodes) => {
-        parent.replaceChildren(...nodes);
-      };
+      const clearAndAppend = (parent, nodes) => parent.replaceChildren(...nodes);
       const textCell = (txt, cls) => {
         const td = document.createElement('td');
         td.textContent = txt == null ? '' : String(txt);
         if (cls) td.className = cls;
         return td;
       };
+
+      function showToast(msg) {
+        el('toast-msg').textContent = msg;
+        window.clearTimeout(showToast._t);
+        showToast._t = window.setTimeout(() => { el('toast-msg').textContent = ''; }, 2500);
+      }
 
       function parseApprovedLines(raw) {
         return String(raw || '')
@@ -182,42 +223,38 @@
         sel.value = list.includes(desired) ? desired : 'ALL';
       }
 
+      function getFindingsReport(snap) {
+        if (snap && snap.findingsReport) return snap.findingsReport;
+        if (engine && typeof engine.buildFindingsReport === 'function') return engine.buildFindingsReport(snap);
+        return {
+          title: 'Findings Report',
+          interferenceAssessment: { pattern: 'Unavailable', basis: 'Engine buildFindingsReport not present.' },
+          findings: snap.interpretations || [],
+          generationSummaries: [],
+          markdown: (snap.interpretations || []).join('\n')
+        };
+      }
+
       function renderBanners(snap) {
         const box = el('status-banners');
         const items = [];
-        if (snap.halted) {
-          items.push({ text: 'HALTED: ' + (snap.haltReason || 'Validation failed.'), cls: 'st-failed' });
-        }
-        if (snap.domainSelectionError) {
-          items.push({ text: snap.domainSelectionError.message, cls: 'st-blocked' });
-        }
+        if (snap.halted) items.push({ text: 'HALTED: ' + (snap.haltReason || 'Validation failed.'), cls: 'st-failed' });
+        if (snap.domainSelectionError) items.push({ text: snap.domainSelectionError.message, cls: 'st-blocked' });
         if (snap.approvalGate && snap.approvalGate.blocked) {
-          items.push({
-            text: 'Approval pending for mismatch lines: ' + snap.approvalGate.unapprovedLines.join(', '),
-            cls: 'st-blocked'
-          });
+          items.push({ text: 'Approval pending for mismatch lines: ' + snap.approvalGate.unapprovedLines.join(', '), cls: 'st-blocked' });
         }
         if (snap.excludedSpatialCount > 0) {
-          items.push({
-            text: snap.excludedSpatialCount + ' record(s) excluded from spatial map due to invalid/missing WGS84 coordinates.',
-            cls: 'st-warned'
-          });
+          items.push({ text: snap.excludedSpatialCount + ' record(s) excluded from spatial map due to invalid/missing WGS84 coordinates.', cls: 'st-warned' });
         }
         if (snap.stationConflicts && snap.stationConflicts.length > 0) {
-          items.push({
-            text: snap.stationConflicts.length + ' duplicate-station conflict(s) flagged for review.',
-            cls: 'st-warned'
-          });
+          items.push({ text: snap.stationConflicts.length + ' duplicate-station conflict(s) flagged for review.', cls: 'st-warned' });
         }
-        clearAndAppend(
-          box,
-          items.map((it) => {
-            const div = document.createElement('div');
-            div.className = 'banner ' + it.cls;
-            div.textContent = it.text;
-            return div;
-          })
-        );
+        clearAndAppend(box, items.map((it) => {
+          const div = document.createElement('div');
+          div.className = 'banner ' + it.cls;
+          div.textContent = it.text;
+          return div;
+        }));
       }
 
       function renderKpis(snap) {
@@ -229,31 +266,32 @@
           ['Records (Map-Valid)', (snap.recordCount || 0) + ' (' + (snap.spatialValidCount || 0) + ')'],
           ['Quality Score (Cap 95)', q.score != null ? q.score + '%' : 'N/A']
         ];
-        clearAndAppend(
-          el('kpi-grid'),
-          defs.map(([label, val]) => {
-            const card = document.createElement('div');
-            card.className = 'kpi';
-            const l = document.createElement('div'); l.className = 'label'; l.textContent = label;
-            const v = document.createElement('div'); v.className = 'val'; v.textContent = val;
-            card.append(l, v);
-            return card;
-          })
-        );
+        clearAndAppend(el('kpi-grid'), defs.map(([label, val]) => {
+          const card = document.createElement('div'); card.className = 'kpi';
+          const l = document.createElement('div'); l.className = 'label'; l.textContent = label;
+          const v = document.createElement('div'); v.className = 'val'; v.textContent = val;
+          card.append(l, v);
+          return card;
+        }));
+      }
+
+      function projectVectorToCanvas(vec, cx, cy, rad) {
+        if (!vec || typeof engine.schmidtProject !== 'function') return null;
+        const pt = engine.schmidtProject(vec);
+        if (!pt) return null;
+        return { x: cx + pt.x * rad, y: cy + pt.y * rad };
       }
 
       function renderStereonet(snap) {
         const canvas = el('stereo-canvas');
         const ctx = canvas.getContext('2d');
         const w = canvas.width, h = canvas.height, cx = w / 2, cy = h / 2, rad = w * 0.43;
+        const genFilter = el('sel-generation').value;
         ctx.clearRect(0, 0, w, h);
 
-        ctx.strokeStyle = '#64748b';
-        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#64748b'; ctx.lineWidth = 2;
         ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2); ctx.stroke();
-
-        ctx.strokeStyle = '#334155';
-        ctx.lineWidth = 1;
+        ctx.strokeStyle = '#334155'; ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(cx - rad, cy); ctx.lineTo(cx + rad, cy);
         ctx.moveTo(cx, cy - rad); ctx.lineTo(cx, cy + rad);
@@ -265,21 +303,48 @@
           FA1: '#e2e8f0', FA2: '#15803d', FA3: '#ea580c'
         };
 
-        for (const r of snap.records || []) {
+        const records = (snap.records || []).filter((r) => genFilter === 'ALL' || r.generation === genFilter);
+        for (const r of records) {
           if (!r.projection) continue;
-          const x = cx + r.projection.x * rad;
-          const y = cy + r.projection.y * rad;
           ctx.fillStyle = palette[r.structure] || '#38bdf8';
-          ctx.beginPath(); ctx.arc(x, y, 5, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath();
+          ctx.arc(cx + r.projection.x * rad, cy + r.projection.y * rad, 5, 0, Math.PI * 2);
+          ctx.fill();
         }
 
-        const legendItems = Object.keys(palette).map((k) => {
-          const span = document.createElement('span');
-          span.textContent = k;
-          span.style.color = palette[k];
-          return span;
-        });
-        clearAndAppend(el('stereo-legend'), legendItems);
+        const targetGens = genFilter === 'ALL' ? ['F1', 'F2', 'F3'] : [genFilter];
+        for (const g of targetGens) {
+          const phase = snap.phases && snap.phases[g];
+          const betaVec = phase && phase.betaAxis && phase.betaAxis.vector;
+          if (betaVec) {
+            const p = projectVectorToCanvas(betaVec, cx, cy, rad);
+            if (p) {
+              ctx.fillStyle = '#facc15'; ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 1.5;
+              ctx.beginPath();
+              ctx.moveTo(p.x, p.y - 8); ctx.lineTo(p.x + 8, p.y);
+              ctx.lineTo(p.x, p.y + 8); ctx.lineTo(p.x - 8, p.y);
+              ctx.closePath(); ctx.fill(); ctx.stroke();
+            }
+          }
+          const meanVec = phase && phase.fisher && phase.fisher.planes && phase.fisher.planes.meanVector;
+          if (meanVec) {
+            const p = projectVectorToCanvas(meanVec, cx, cy, rad);
+            if (p) {
+              ctx.fillStyle = '#38bdf8'; ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 1.2;
+              ctx.beginPath();
+              ctx.moveTo(p.x, p.y - 7); ctx.lineTo(p.x + 7, p.y + 6); ctx.lineTo(p.x - 7, p.y + 6);
+              ctx.closePath(); ctx.fill(); ctx.stroke();
+            }
+          }
+        }
+
+        clearAndAppend(el('stereo-legend'), [
+          ...Object.keys(palette).map((k) => {
+            const s = document.createElement('span'); s.textContent = k; s.style.color = palette[k]; return s;
+          }),
+          Object.assign(document.createElement('span'), { textContent: '◆ β-axis (v3)' }),
+          Object.assign(document.createElement('span'), { textContent: '▲ Pole mean' })
+        ]);
       }
 
       function renderMap(snap) {
@@ -290,8 +355,7 @@
 
         const valid = (snap.records || []).filter((r) => r.spatialValid);
         if (valid.length === 0) {
-          ctx.fillStyle = '#94a3b8';
-          ctx.font = '14px system-ui';
+          ctx.fillStyle = '#94a3b8'; ctx.font = '14px system-ui';
           ctx.fillText('No WGS84-valid stations in active selection.', pad, h / 2);
           el('map-legend').textContent = 'Excluded records do not enter spatial plots.';
           return;
@@ -317,47 +381,74 @@
         el('map-legend').textContent = 'Domains: ' + domains.join(', ') + ' | Scale: relative WGS84 bbox';
       }
 
+      function renderFindingsReport(snap) {
+        const rep = getFindingsReport(snap);
+        const inf = rep.interferenceAssessment || {};
+        el('report-meta').textContent =
+          (rep.title || 'Findings Report') + ' | Interference: ' + (inf.pattern || 'N/A') + ' — ' + (inf.basis || '');
+
+        clearAndAppend(el('findings-list'), (rep.findings || []).map((f) => {
+          const li = document.createElement('li'); li.textContent = f; return li;
+        }));
+
+        clearAndAppend(el('gen-report-tbody'), (rep.generationSummaries || []).map((g) => {
+          const tr = document.createElement('tr');
+          const kc = g.woodcock ? `${g.woodcock.k ?? 'n/a'} / ${g.woodcock.c ?? 'n/a'}` : '—';
+          const faDiff = g.foldAxisDiffDeg != null ? `${g.foldAxisDiffDeg}° (${g.foldAxisRating})` : '—';
+          const p95 = g.bootstrap && g.bootstrap.angularDeviationP95Deg != null ? `${g.bootstrap.angularDeviationP95Deg}°` : '—';
+          tr.append(
+            textCell(g.generation),
+            textCell(g.reportingTier),
+            textCell(g.fabricSubtype || g.fabricCategory),
+            textCell(g.betaAxis),
+            textCell(g.poleMaximaOrMean || '—'),
+            textCell(kc),
+            textCell(faDiff),
+            textCell(p95)
+          );
+          return tr;
+        }));
+      }
+
       function renderTables(snap) {
         const phases = snap.phases || {};
-        clearAndAppend(
-          el('phase-tbody'),
-          Object.keys(phases).map((k) => {
-            const p = phases[k];
-            const tr = document.createElement('tr');
-            tr.append(
-              textCell(k),
-              textCell(p.reportingTier),
-              textCell(p.fabric ? p.fabric.category : 'N/A'),
-              textCell(p.betaAxis && p.betaAxis.formatted ? p.betaAxis.formatted : (p.betaAxis ? p.betaAxis.status : 'N/A')),
-              textCell(p.bootstrap && p.bootstrap.angularDeviationP95Deg != null ? p.bootstrap.angularDeviationP95Deg + '°' : '—'),
-              textCell(p.comparison ? p.comparison.foldAxisRating : '—')
-            );
-            return tr;
-          })
-        );
+        clearAndAppend(el('phase-tbody'), Object.keys(phases).map((k) => {
+          const p = phases[k];
+          const tr = document.createElement('tr');
+          tr.append(
+            textCell(k),
+            textCell(p.reportingTier),
+            textCell(p.fabric ? p.fabric.category : 'N/A'),
+            textCell(p.betaAxis && p.betaAxis.formatted ? p.betaAxis.formatted : (p.betaAxis ? p.betaAxis.status : 'N/A')),
+            textCell(p.bootstrap && p.bootstrap.angularDeviationP95Deg != null ? p.bootstrap.angularDeviationP95Deg + '°' : '—'),
+            textCell(p.comparison ? p.comparison.foldAxisRating : '—')
+          );
+          return tr;
+        }));
 
+        const rep = getFindingsReport(snap);
         const notes = [
-          ...(snap.limitations || []).map((t) => 'Limitation: ' + t),
-          ...(snap.recommendations || []).map((t) => 'Recommendation: ' + t),
+          ...(rep.limitations || snap.limitations || []).map((t) => 'Limitation: ' + t),
+          ...(rep.recommendations || snap.recommendations || []).map((t) => 'Recommendation: ' + t),
           ...((snap.stationConflicts || []).map((c) => 'Conflict @ ' + c.station + ': ' + c.reasons.join('; ')))
         ];
-        clearAndAppend(
-          el('notes-list'),
-          notes.map((t) => {
-            const li = document.createElement('li');
-            li.textContent = t;
-            return li;
-          })
-        );
+        clearAndAppend(el('notes-list'), notes.map((t) => {
+          const li = document.createElement('li'); li.textContent = t; return li;
+        }));
 
-        clearAndAppend(
-          el('stage-tbody'),
-          (snap.stageLog || []).map((s) => {
-            const tr = document.createElement('tr');
-            tr.append(textCell(s.stage), textCell(s.name), textCell(s.status, 'st-' + s.status), textCell(s.summary));
-            return tr;
-          })
-        );
+        clearAndAppend(el('stage-tbody'), (snap.stageLog || []).map((s) => {
+          const tr = document.createElement('tr');
+          tr.append(textCell(s.stage), textCell(s.name), textCell(s.status, 'st-' + s.status), textCell(s.summary));
+          return tr;
+        }));
+      }
+
+      function downloadFile(filename, mime, content) {
+        const blob = new Blob([content], { type: mime });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = filename; a.click();
+        URL.revokeObjectURL(url);
       }
 
       function runCurrent(reconcileDomains) {
@@ -377,16 +468,15 @@
         }
         renderBanners(snap);
         renderKpis(snap);
+        renderFindingsReport(snap);
         renderStereonet(snap);
         renderMap(snap);
         renderTables(snap);
       }
 
-      el('btn-sample').addEventListener('click', () => {
-        el('csv-input').value = SAMPLE;
-        runCurrent(true);
-      });
+      el('btn-sample').addEventListener('click', () => { el('csv-input').value = SAMPLE; runCurrent(true); });
       el('btn-run').addEventListener('click', () => runCurrent(false));
+      el('sel-generation').addEventListener('change', () => { if (lastSnapshot) renderStereonet(lastSnapshot); });
       el('btn-theme').addEventListener('click', () => {
         const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
         document.documentElement.setAttribute('data-theme', next);
@@ -395,22 +485,27 @@
       el('btn-print').addEventListener('click', () => window.print());
       el('btn-export-json').addEventListener('click', () => {
         if (!lastSnapshot) return;
-        const blob = new Blob([JSON.stringify(lastSnapshot, null, 2)], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url; a.download = 'geostruct-report.json'; a.click();
-        URL.revokeObjectURL(url);
+        downloadFile('geostruct-report.json', 'application/json', JSON.stringify(lastSnapshot, null, 2));
+      });
+      el('btn-export-md').addEventListener('click', () => {
+        if (!lastSnapshot) return;
+        downloadFile('geostruct-findings.md', 'text/markdown', getFindingsReport(lastSnapshot).markdown || '');
+      });
+      el('btn-copy-md').addEventListener('click', () => {
+        if (!lastSnapshot) return;
+        const md = getFindingsReport(lastSnapshot).markdown || '';
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(md).then(() => showToast('Markdown report copied')).catch(() => showToast('Copy blocked'));
+        }
       });
 
-      const dz = el('dropzone');
-      const fi = el('file-input');
+      const dz = el('dropzone'), fi = el('file-input');
       dz.addEventListener('click', () => fi.click());
       dz.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') fi.click(); });
       dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('drag'); });
       dz.addEventListener('dragleave', () => dz.classList.remove('drag'));
       dz.addEventListener('drop', (e) => {
-        e.preventDefault();
-        dz.classList.remove('drag');
+        e.preventDefault(); dz.classList.remove('drag');
         const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
         if (!file) return;
         file.text().then((txt) => { el('csv-input').value = txt; runCurrent(true); });
@@ -422,9 +517,7 @@
       });
 
       if ('serviceWorker' in navigator) {
-        window.addEventListener('load', () => {
-          navigator.serviceWorker.register('./sw.js').catch(() => {});
-        });
+        window.addEventListener('load', () => { navigator.serviceWorker.register('./sw.js').catch(() => {}); });
       }
 
       el('csv-input').value = SAMPLE;
