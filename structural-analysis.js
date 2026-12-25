@@ -497,7 +497,7 @@
       for (let j = 0; j < 3; j++) T[i][j] /= n;
     }
 
-   const eig = jacobiEigen3x3(T);
+    const eig = jacobiEigen3x3(T);
     const [s1, s2, s3] = eig.values;
     const epsEig = 1e-9;
     const e1 = Math.max(epsEig, s1);
