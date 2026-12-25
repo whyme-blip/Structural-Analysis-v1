@@ -1063,9 +1063,6 @@
       regionalEvolution
     });
   }
-regionalEvolution
-    });
-  }
 
   function buildFindingsReport(snapshot) {
     if (!snapshot || snapshot.halted) {
