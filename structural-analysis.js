@@ -932,13 +932,9 @@ const requestedMode = options.bootstrapMode === 'station' ? 'station_cluster' : 
       maxCorrectableErrors: Number.isFinite(o.maxCorrectableErrors) ? o.maxCorrectableErrors : 3,
       degeneracyThreshold: Number.isFinite(o.degeneracyThreshold) ? o.degeneracyThreshold : 0.05,
       fabricThresholds: { ...DEFAULT_FABRIC_THRESHOLDS, ...(o.fabricThresholds || {}) },
-      bootstrapMode: o.bootstrapMode === 'station' ? 'station' : 'record',
+     bootstrapMode: o.bootstrapMode === 'station' ? 'station' : 'record',
       bootstrapIterations: Number.isFinite(o.bootstrapIterations) ? o.bootstrapIterations : 200,
       bootstrapSeed: o.bootstrapSeed,
-      bootstrapMode: o.bootstrapMode === 'station' ? 'station' : 'record',
-      bootstrapIterations: Number.isFinite(o.bootstrapIterations) ? o.bootstrapIterations : 200,
-      bootstrapSeed: o.bootstrapSeed,
-      minBootstrapValidRatio: Number.isFinite(o.minBootstrapValidRatio) ? o.minBootstrapValidRatio : 0.6,
       minBootstrapValidRatio: Number.isFinite(o.minBootstrapValidRatio) ? o.minBootstrapValidRatio : 0.6,
       includeUnreliableBootstrap: Boolean(o.includeUnreliableBootstrap),
       freezeSnapshot: o.freezeSnapshot !== false
@@ -1362,9 +1358,15 @@ const requestedMode = options.bootstrapMode === 'station' ? 'station_cluster' : 
       };
       generationSummaries.push(summary);
 
-      if (p.counts.total > 0) {
-        if (!isApproved) {
-          findings.push(`${key} [PROVISIONAL — APPROVAL PENDING]: ${p.counts.total} record(s) include unapproved mismatch line(s) ${p.approval.unapprovedLines.join(', ')}; excluded from formal conclusions.`);
+     if (p.counts && p.counts.total > 0) {
+        const unapprovedLines = Array.isArray(p.approval?.unapprovedLines) ? p.approval.unapprovedLines : [];
+        const phaseIsProvisional = !isApproved || unapprovedLines.length > 0;
+        const effectiveTier = phaseIsProvisional ? 'provisional_pending_approval' : 'approved';
+        summary.reportingTier = effectiveTier;
+
+        if (phaseIsProvisional) {
+          const lineLabel = unapprovedLines.length > 0 ? unapprovedLines.join(', ') : 'unspecified';
+          findings.push(`${key} [PROVISIONAL — APPROVAL PENDING]: ${p.counts.total} record(s) include unapproved mismatch line(s) ${lineLabel}; excluded from formal conclusions.`);
         } else if (p.betaAxis && p.betaAxis.status === 'Calculated') {
           const bootText = boot && boot.reliable && boot.angularDeviationP95Deg != null
             ? `bootstrap dispersion P95 ${boot.angularDeviationP95Deg}° (${boot.modeUsed}, ${boot.evaluatedReplicates}/${boot.requestedIterations} valid)`
@@ -1377,15 +1379,20 @@ const requestedMode = options.bootstrapMode === 'station' ? 'station_cluster' : 
           findings.push(`${key}: ${summary.fabricCategory} (${summary.fabricSubtype}, N_planes=${p.counts.planes}); β-axis not calculated (${p.betaAxis ? p.betaAxis.reason : 'insufficient girdle'}).`);
         }
       }
-    }
-
+       
     if (snapshot.s3Summary && snapshot.s3Summary.count > 0) {
-      const s3Fisher = snapshot.s3Summary.fisher;
+      const s3 = snapshot.s3Summary;
+      const s3Fisher = s3.fisher;
+      const s3Unapproved = Array.isArray(s3.unapprovedLines) ? s3.unapprovedLines : [];
+      const s3Tier = s3.reportingTier === 'provisional_pending_approval' || s3Unapproved.length > 0
+        ? 'provisional_pending_approval'
+        : (s3.reportingTier || 'approved');
+
       generationSummaries.push({
         generation: 'S3',
-        reportingTier: snapshot.s3Summary.reportingTier || 'approved',
-        polyphaseContext: snapshot.s3Summary.note,
-        counts: { total: snapshot.s3Summary.count, planes: snapshot.s3Summary.count, foldAxes: 0, lineations: 0 },
+        reportingTier: s3Tier,
+        polyphaseContext: s3.note || '',
+        counts: { total: s3.count, planes: s3.count, foldAxes: 0, lineations: 0 },
         fabricCategory: 'Later Planar Fabric (Isolated)',
         fabricSubtype: 'Post-F3 / Cleavage-Crenulation Plane',
         woodcock: null,
@@ -1403,9 +1410,10 @@ const requestedMode = options.bootstrapMode === 'station' ? 'station_cluster' : 
         lineationDiffDeg: null,
         lineationRating: 'No Evidence',
         interpretationStatus: 'isolated_fabric',
-        interpretation: snapshot.s3Summary.note
+        interpretation: s3.note || ''
       });
-      findings.push(`S3 [${snapshot.s3Summary.reportingTier || 'approved'}]: ${snapshot.s3Summary.count} planar record(s) isolated from F1–F3; mean pole ${s3Fisher ? s3Fisher.meanOrientation : 'n/a'}.`);
+      const s3Suffix = s3Unapproved.length > 0 ? ` (unapproved lines: ${s3Unapproved.join(', ')})` : '';
+      findings.push(`S3 [${s3Tier}]: ${s3.count} planar record(s) isolated from F1–F3; mean pole ${s3Fisher ? s3Fisher.meanOrientation : 'n/a'}${s3Suffix}.`);
     }
 
     const approvedBetas = generationSummaries.filter((g) => g.reportingTier === 'approved' && Array.isArray(g.betaVector));
